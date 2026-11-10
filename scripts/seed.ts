@@ -8,8 +8,9 @@ import { db, pool } from "../src/db";
 import { players, teams } from "../src/db/schema";
 import { defaultMatchRules } from "../src/domain/defaults";
 import { createPlayersInSquad, createTeam, toggleCaptain, toggleKeeper } from "../src/server/services/teams";
-import { createTournament, drawDivision } from "../src/server/services/tournaments";
-import { getTournamentDetail } from "../src/server/services/tournaments";
+import { randomUUID } from "node:crypto";
+import { sketch } from "../src/domain/draw-sketch";
+import { createTournament, getTournamentDetail, publishDraw } from "../src/server/services/tournaments";
 import { updatePlayer } from "../src/server/services/players";
 
 async function main() {
@@ -60,11 +61,23 @@ async function main() {
     startDate: "2026-12-01",
     rules: defaultMatchRules(6, 8),
     divisions: [
-      { category: "female", ageGroup: "u15", format: "groups", groupCount: 2, qualifiersPerGroup: 2, teamIds: girls },
-      { category: "male", ageGroup: "u15", format: "league", teamIds: boys },
+      { category: "female", ageGroup: "u15", teamIds: girls },
+      { category: "male", ageGroup: "u15", teamIds: boys },
     ],
   });
-  for (const d of (await getTournamentDetail(t.id))!.divisions) await drawDivision(d.id, { random: true });
+  // Draws are built by hand in the app; the demo ships one of each shape.
+  const [girlsDiv, boysDiv] = (await getTournamentDetail(t.id))!.divisions;
+  const g = sketch(girls, randomUUID);
+  const half = Math.ceil(girls.length / 2);
+  const a = g.group("A", girls.slice(0, half));
+  const b = g.group("B", girls.slice(half));
+  const sf1 = g.match("semifinal", { group: a, position: 1 }, { group: b, position: 2 });
+  const sf2 = g.match("semifinal", { group: b, position: 1 }, { group: a, position: 2 });
+  g.match("final", { winner: sf1 }, { winner: sf2 });
+  await publishDraw(girlsDiv.id, g.canvas);
+  const l = sketch(boys, randomUUID);
+  l.group("League", boys);
+  await publishDraw(boysDiv.id, l.canvas);
   console.log(`Seeded ${TEAMS.length} teams and tournament "${t.name}".`);
   await pool.end();
 }

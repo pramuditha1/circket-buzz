@@ -15,6 +15,13 @@
       "when": 1794312458333,
       "tag": "0001_one_team_per_player",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794313942036,
+      "tag": "0002_manual_draw_canvas",
+      "breakpoints": true
     }
   ]
 }

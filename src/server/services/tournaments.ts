@@ -12,9 +12,9 @@ import {
 } from "@/db/schema";
 import { classificationLabel } from "@/domain/classification";
 import { DEFAULT_POINTS, defaultMaxOversPerBowler } from "@/domain/defaults";
-import { makeDraw, shuffle, validateDraw, type DrawResult } from "@/domain/draw";
+import { compileDraw, reconcileCanvas, type CompiledDraw, type DrawCanvas } from "@/domain/draw-canvas";
 import { pointsTable, type TableRow } from "@/domain/stats";
-import type { AgeGroupKey, MatchRules, PointsRules, TeamCategory, TournamentFormat } from "@/domain/types";
+import type { AgeGroupKey, MatchRules, PointsRules, TeamCategory } from "@/domain/types";
 import { assert, UserError } from "./errors";
 import { cleanName } from "./players";
 import { loadMatchData } from "./stats";
@@ -23,10 +23,6 @@ export interface DivisionInput {
   name?: string;
   category: TeamCategory;
   ageGroup: AgeGroupKey;
-  format: TournamentFormat;
-  doubleRoundRobin?: boolean;
-  groupCount?: number;
-  qualifiersPerGroup?: number;
   teamIds: string[];
 }
 
@@ -67,8 +63,7 @@ export async function createTournament(input: NewTournament): Promise<Tournament
   const divs = input.divisions.filter((d) => d.teamIds.length > 0);
   assert(divs.length > 0, "Pick at least two teams.");
   for (const d of divs) {
-    const err = validateDraw(d.teamIds.length, d);
-    if (err) throw new UserError(`${d.name ?? classificationLabel(d.category, d.ageGroup)}: ${err}`);
+    if (new Set(d.teamIds).size < 2) throw new UserError(`${d.name ?? classificationLabel(d.category, d.ageGroup)}: a division needs at least 2 teams.`);
   }
   const rules = normalizeRules(input.rules);
   return db.transaction(async (tx) => {
@@ -91,10 +86,6 @@ export async function createTournament(input: NewTournament): Promise<Tournament
           name: d.name || classificationLabel(d.category, d.ageGroup),
           category: d.category,
           ageGroup: d.ageGroup,
-          format: d.format,
-          doubleRoundRobin: !!d.doubleRoundRobin,
-          groupCount: d.groupCount ?? 2,
-          qualifiersPerGroup: d.qualifiersPerGroup ?? 2,
           rules,
           position: i,
         })
@@ -170,59 +161,46 @@ async function divisionStarted(divisionId: string, ex: Executor = db): Promise<b
   return !!m;
 }
 
-export interface DivisionSettings {
-  format?: TournamentFormat;
-  doubleRoundRobin?: boolean;
-  groupCount?: number;
-  qualifiersPerGroup?: number;
-  rules?: MatchRules;
-}
-
-export async function updateDivisionSettings(divisionId: string, patch: DivisionSettings): Promise<void> {
-  assert(!(await divisionStarted(divisionId)), "Matches have started: the format can't be changed now.");
-  const next: Partial<typeof divisions.$inferInsert> = { ...patch };
-  if (patch.rules) next.rules = normalizeRules(patch.rules);
-  await db.update(divisions).set(next).where(eq(divisions.id, divisionId));
+/** Save the canvas as a draft (draft divisions only: a published draw changes only by publishing). */
+export async function saveDrawDraft(divisionId: string, canvas: DrawCanvas): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [div] = await tx.select().from(divisions).where(eq(divisions.id, divisionId)).for("update");
+    assert(div, "Division not found.");
+    assert(div.status === "draft", "This draw is published. Publish your changes to update it.");
+    const dts = await tx.select({ teamId: divisionTeams.teamId }).from(divisionTeams).where(eq(divisionTeams.divisionId, divisionId));
+    await tx
+      .update(divisions)
+      .set({ drawCanvas: reconcileCanvas(canvas, dts.map((d) => d.teamId)) })
+      .where(eq(divisions.id, divisionId));
+  });
 }
 
 /**
- * Make (or remake) a division's draw. `random` shuffles the teams first;
- * otherwise the given order is used as the seeding (seed 1 first).
+ * Publish the draw the user built: validate the canvas, then replace the
+ * division's fixtures with the compiled ones. Allowed until a match starts.
  */
-export async function drawDivision(
-  divisionId: string,
-  opts: { random: boolean; order?: string[]; rng?: () => number },
-): Promise<DrawResult> {
+export async function publishDraw(divisionId: string, canvas: DrawCanvas): Promise<CompiledDraw> {
   return db.transaction(async (tx) => {
     const [div] = await tx.select().from(divisions).where(eq(divisions.id, divisionId)).for("update");
     assert(div, "Division not found.");
     assert(!(await divisionStarted(divisionId, tx)), "Matches have started: the draw is locked.");
     const dts = await tx.select().from(divisionTeams).where(eq(divisionTeams.divisionId, divisionId)).orderBy(asc(divisionTeams.seed));
-    let order = dts.map((d) => d.teamId);
-    if (opts.order) {
-      assert(
-        opts.order.length === order.length && opts.order.every((id) => order.includes(id)),
-        "The seeding list doesn't match the division's teams.",
-      );
-      order = opts.order;
-    }
-    if (opts.random) order = shuffle(order, opts.rng);
+    const teamIds = dts.map((d) => d.teamId);
+    const clean = reconcileCanvas(canvas, teamIds);
+    // Match boxes become matches with the same id, so ids must be real UUIDs.
+    for (const n of clean.nodes) if (n.type === "match") assert(UUID.test(n.id), "The draw has an invalid match box. Delete it and add it again.");
 
-    const result = makeDraw(order, {
-      format: div.format,
-      doubleRoundRobin: div.doubleRoundRobin,
-      groupCount: div.groupCount,
-      qualifiersPerGroup: div.qualifiersPerGroup,
-      newId: randomUUID,
-    });
+    const result = compileDraw(clean, { teamIds, newId: randomUUID });
+    const firstError = result.issues.find((i) => i.level === "error");
+    if (firstError) throw new UserError(firstError.message);
 
     await tx.delete(matches).where(eq(matches.divisionId, divisionId));
     const groupOf = new Map<string, string>();
-    for (const g of result.groups) for (const id of g.teamIds) groupOf.set(id, g.name);
-    for (const [seed, teamId] of order.entries()) {
+    if (result.format !== "league") for (const g of result.groups) for (const id of g.teamIds) groupOf.set(id, g.name);
+    for (const teamId of teamIds) {
       await tx
         .update(divisionTeams)
-        .set({ seed, groupName: groupOf.get(teamId) ?? null })
+        .set({ groupName: groupOf.get(teamId) ?? null })
         .where(and(eq(divisionTeams.divisionId, divisionId), eq(divisionTeams.teamId, teamId)));
     }
     if (result.fixtures.length) {
@@ -244,11 +222,24 @@ export async function drawDivision(
         })),
       );
     }
-    await tx.update(divisions).set({ status: "drawn" }).where(eq(divisions.id, divisionId));
+    await tx
+      .update(divisions)
+      .set({
+        drawCanvas: clean,
+        format: result.format,
+        doubleRoundRobin: clean.doubleRoundRobin,
+        groupCount: result.groupCount,
+        qualifiersPerGroup: result.qualifiersPerGroup,
+        status: "drawn",
+      })
+      .where(eq(divisions.id, divisionId));
     return result;
   });
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Unpublish: remove the fixtures but keep the canvas so the user can keep editing. */
 export async function clearDraw(divisionId: string): Promise<void> {
   await db.transaction(async (tx) => {
     assert(!(await divisionStarted(divisionId, tx)), "Matches have started: the draw is locked.");

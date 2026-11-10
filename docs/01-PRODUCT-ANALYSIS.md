@@ -75,9 +75,9 @@ It runs entirely in the browser. **There is no backend and no database server.**
 | F1 | Player pool: add, edit, archive, role icon, jersey number, avatar colour | ✅ | | | |
 | F2 | Teams: name, short code, colour, badge icon, squad builder (tap to add players), captain and keeper | ✅ | | | |
 | F3 | Bulk add players by pasting a list of names | | ✅ | | |
-| F4 | Tournament wizard: format tiles, overs stepper, players-per-side stepper, team picker | ✅ | | | |
-| F5 | Draw: round robin (single/double), knockout with byes, groups → knockout | ✅ | | | |
-| F6 | Animated draw reveal (shuffle → assign) | | ✅ | | |
+| F4 | Tournament wizard: overs stepper, players-per-side stepper, team picker (the format comes from the draw the user builds) | ✅ | | | |
+| F5 | Manual draw on a canvas: drag teams into groups (round robin, single/double) and matches, link group places and match winners/losers to the next round | ✅ | | | |
+| F6 | ~~Animated draw reveal~~ replaced by the manual draw canvas (2026-11-10) | | | | |
 | F7 | Quick (friendly) match outside a tournament | | ✅ | | |
 | F8 | Toss with coin animation, bat/bowl choice, playing XI picker | ✅ | | | |
 | F9 | Ball-by-ball scoring pad: 0–6, W, Wd, Nb, B, Lb, undo, swap strike | ✅ | | | |
@@ -190,9 +190,11 @@ These are the rules the scoring engine must apply. They are configurable per tou
 - **Ranking order:** points, then NRR, then wins, then head-to-head.
 
 ### 7.7 Draw rules
-- **Round robin**: everyone plays everyone once (or twice). The circle method gives balanced rounds. With an odd number of teams, a team gets a **bye** each round.
-- **Knockout**: the bracket size is the next power of 2. Byes go to the top seeds, or are random if unseeded. Winners advance automatically.
-- **Groups → Knockout**: teams are split into N groups (snake seeding or random). The top K per group qualify, and the cross-over is A1 v B2, B1 v A2.
+- **The draw is the user's decision.** There is no automatic or random draw. On a canvas the user places teams into **groups** and **matches**, and links each group's finishing places and each match's winner or loser to a later match slot.
+- **Groups** play a round robin (once or twice). The circle method gives balanced rounds. With an odd number of teams, a team gets a **bye** each round.
+- **Knockout matches** are single fixtures. A match's round is one after its deepest feeder (and after all group rounds). Winners and losers advance automatically along the links.
+- **Format** is derived: only matches → knockout; one group and no matches → league; anything else → groups + knockout.
+- **Checks before publishing:** every slot has exactly one input; a result goes to one place only; groups have at least 2 teams and only real places are used; no loops; a team is in at most one group. Unplaced teams and a team placed straight into several matches are warnings.
 
 ### 7.9 Team classification and eligibility
 - Every team has an **age group** (Under 11, 13, 15, 17, 19, Open, Over 40) and a **category**

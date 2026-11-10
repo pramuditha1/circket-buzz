@@ -160,3 +160,39 @@ body {
     transition-duration: 1ms !important;
   }
 }
+
+/* ─── Draw canvas (React Flow) ──────────────────────────────────────────────
+   Point React Flow's variables at the app tokens so the canvas follows light/dark. */
+.react-flow {
+  --xy-background-color: var(--background);
+  --xy-background-pattern-dots-color: var(--border);
+  --xy-edge-stroke: var(--muted-foreground);
+  --xy-edge-stroke-selected: var(--foreground);
+  --xy-edge-stroke-width: 2;
+  --xy-connectionline-stroke: var(--primary);
+  --xy-connectionline-stroke-width: 2.5;
+  --xy-handle-background-color: var(--surface);
+  --xy-handle-border-color: var(--primary);
+  --xy-controls-button-background-color: var(--surface);
+  --xy-controls-button-background-color-hover: var(--surface-muted);
+  --xy-controls-button-color: var(--foreground);
+  --xy-controls-button-color-hover: var(--foreground);
+  --xy-controls-button-border-color: var(--border);
+  --xy-selection-background-color: color-mix(in srgb, var(--primary) 10%, transparent);
+  --xy-selection-border: 1px dashed var(--primary);
+  --xy-attribution-background-color: transparent;
+}
+/* Bigger connection dots: easier to grab with a finger. */
+.react-flow .react-flow__handle {
+  width: 16px;
+  height: 16px;
+  border-width: 2.5px;
+}
+.react-flow .react-flow__handle.connectingto,
+.react-flow .react-flow__handle.valid {
+  background: var(--primary);
+}
+.react-flow__node:focus-visible > div {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}

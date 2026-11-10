@@ -1,39 +1,23 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, Check, GitBranch, Grid2x2, ListOrdered, Shield, Trophy, Users } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Shield, Trophy, Users, Workflow } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { ClassificationPill } from "@/components/pickers";
 import { TeamBadge } from "@/components/team-badge";
 import { Button } from "@/components/ui/button";
-import { ChoiceTiles } from "@/components/ui/choice";
 import { Card, EmptyState, FieldLabel, Input } from "@/components/ui/misc";
 import { Stepper, ToggleRow } from "@/components/ui/stepper";
 import { classificationKey, groupByClassification, todayIso } from "@/domain/classification";
 import { defaultMatchRules, defaultMaxOversPerBowler } from "@/domain/defaults";
-import { validateDraw } from "@/domain/draw";
-import type { MatchRules, TournamentFormat } from "@/domain/types";
+import type { MatchRules } from "@/domain/types";
 import { call } from "@/lib/act";
 import { cn, plural } from "@/lib/utils";
 import { createTournamentAction } from "@/server/actions";
 import type { TeamWithSquad } from "@/server/services/teams";
 
 const STEPS = ["Details", "Rules", "Teams", "Divisions"] as const;
-
-export const FORMAT_OPTIONS = [
-  { value: "league" as const, label: "League", hint: "Everyone plays everyone", icon: <ListOrdered /> },
-  { value: "knockout" as const, label: "Knockout", hint: "Lose and you're out", icon: <GitBranch /> },
-  { value: "groups" as const, label: "Groups + KO", hint: "Groups, then semis/final", icon: <Grid2x2 /> },
-];
-
-interface DivisionDraft {
-  key: string;
-  format: TournamentFormat;
-  doubleRoundRobin: boolean;
-  groupCount: number;
-  qualifiersPerGroup: number;
-}
 
 export function NewTournamentWizard({ teams }: { teams: TeamWithSquad[] }) {
   const router = useRouter();
@@ -44,15 +28,11 @@ export function NewTournamentWizard({ teams }: { teams: TeamWithSquad[] }) {
   const [cutoff, setCutoff] = useState("");
   const [rules, setRules] = useState<MatchRules>(defaultMatchRules(10, 11));
   const [selected, setSelected] = useState<string[]>([]);
-  const [drafts, setDrafts] = useState<Record<string, DivisionDraft>>({});
   const [busy, setBusy] = useState(false);
 
   const chosen = teams.filter((t) => selected.includes(t.id));
   const buckets = useMemo(() => groupByClassification(chosen), [chosen]);
   const allBuckets = useMemo(() => groupByClassification(teams), [teams]);
-  const draftFor = (key: string, size: number): DivisionDraft =>
-    drafts[key] ?? { key, format: size >= 6 ? "groups" : size >= 3 ? "league" : "knockout", doubleRoundRobin: false, groupCount: size >= 8 ? 2 : 2, qualifiersPerGroup: 2 };
-
   const setRule = <K extends keyof MatchRules>(k: K, v: MatchRules[K]) =>
     setRules((r) => {
       const next = { ...r, [k]: v };
@@ -60,10 +40,7 @@ export function NewTournamentWizard({ teams }: { teams: TeamWithSquad[] }) {
       return next;
     });
 
-  const divisionErrors = buckets.map((b) => {
-    const d = draftFor(b.key, b.teamIds.length);
-    return validateDraw(b.teamIds.length, d);
-  });
+  const divisionErrors = buckets.map((b) => (b.teamIds.length < 2 ? "A division needs at least 2 teams. Add another team or leave this one out." : null));
 
   const canNext = [!!name.trim(), true, selected.length >= 2, divisionErrors.every((e) => !e)][step];
 
@@ -76,20 +53,9 @@ export function NewTournamentWizard({ teams }: { teams: TeamWithSquad[] }) {
         startDate: startDate || null,
         ageCutoffDate: cutoff || null,
         rules,
-        divisions: buckets.map((b) => {
-          const d = draftFor(b.key, b.teamIds.length);
-          return {
-            category: b.category,
-            ageGroup: b.ageGroup,
-            format: d.format,
-            doubleRoundRobin: d.doubleRoundRobin,
-            groupCount: d.groupCount,
-            qualifiersPerGroup: d.qualifiersPerGroup,
-            teamIds: b.teamIds,
-          };
-        }),
+        divisions: buckets.map((b) => ({ category: b.category, ageGroup: b.ageGroup, teamIds: b.teamIds })),
       }),
-      { success: "Tournament created", description: "Next: make the draw for each division." },
+      { success: "Tournament created", description: "Next: build the draw for each division on its canvas." },
     );
     setBusy(false);
     if (id) router.push(`/tournaments/${id}`);
@@ -254,11 +220,16 @@ export function NewTournamentWizard({ teams }: { teams: TeamWithSquad[] }) {
         {step === 3 && (
           <div className="space-y-6">
             <p className="text-sm text-muted-foreground">
-              Your teams form <strong>{plural(buckets.length, "division")}</strong>. Each gets its own draw and table. Choose a format for each.
+              Your teams form <strong>{plural(buckets.length, "division")}</strong>. Each gets its own draw and table.
             </p>
+            <div className="flex gap-3 rounded-2xl bg-primary-soft p-3 text-sm text-primary-soft-foreground">
+              <Workflow className="size-5 shrink-0" />
+              <p>
+                After you create the tournament, you build each division&apos;s draw yourself: drag teams into groups and matches on a canvas, and link
+                winners to the next round.
+              </p>
+            </div>
             {buckets.map((b, i) => {
-              const d = draftFor(b.key, b.teamIds.length);
-              const update = (patch: Partial<DivisionDraft>) => setDrafts((s) => ({ ...s, [b.key]: { ...d, ...patch } }));
               return (
                 <div key={b.key} className="rounded-3xl border border-border p-4">
                   <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -276,18 +247,6 @@ export function NewTournamentWizard({ teams }: { teams: TeamWithSquad[] }) {
                       );
                     })}
                   </div>
-                  <ChoiceTiles label={`Format for ${b.name}`} value={d.format} onChange={(format) => update({ format })} options={FORMAT_OPTIONS} columns={3} />
-                  {d.format === "league" && (
-                    <div className="mt-3">
-                      <ToggleRow label="Play each other twice" checked={d.doubleRoundRobin} onChange={(v) => update({ doubleRoundRobin: v })} />
-                    </div>
-                  )}
-                  {d.format === "groups" && (
-                    <div className="mt-4 flex flex-wrap gap-6">
-                      <Stepper label="Groups" value={d.groupCount} min={1} max={Math.max(1, Math.floor(b.teamIds.length / 2))} onChange={(v) => update({ groupCount: v })} />
-                      <Stepper label="Qualify per group" value={d.qualifiersPerGroup} min={1} max={4} onChange={(v) => update({ qualifiersPerGroup: v })} />
-                    </div>
-                  )}
                   {divisionErrors[i] && <p className="mt-3 text-sm font-medium text-accent">{divisionErrors[i]}</p>}
                 </div>
               );

@@ -11,6 +11,7 @@ Each phase is implemented, tested (unit tests, build, and a manual run), committ
 | **3. Live Scoring** | Scoring engine (domain + tests), toss animation, playing XI, openers, scoring pad, extras and dismissal sheets, bowler/batter pickers, undo, innings break, result | ✅ Done |
 | **4. Scorecards + Table** | Full scorecard (batting, bowling, extras, FoW), match summary, points table with NRR, knockout progression | ✅ Done |
 | **5. Stats + Leaderboards** | Tournament and overall leaderboards (runs, HS, wickets, BBI, best fielder, SR, economy), player profiles | ✅ Done (CSV export and charts deferred) |
+| **2b. Manual draw canvas** | Replace the automatic draw with a drag-and-drop canvas (React Flow): teams → groups and matches, group places and winners/losers → later matches, live checks, autosaved draft, publish/edit/unpublish, read-only Draw tab | ✅ Done |
 | **6. Cloud + Polish + Deploy** | Move to a cloud Postgres, Vercel deployment, backup reminders, CSV export, worm/Manhattan charts, accessibility pass | ⬜ Next |
 
 ---
@@ -85,3 +86,37 @@ Each phase is implemented, tested (unit tests, build, and a manual run), committ
 - Cloud deployment (Phase 6) needs a cloud Postgres connection string.
 - No authentication (single user by design): anyone who can reach the deployed URL can edit. Add a simple password gate before sharing a public URL.
 - CSV export, worm/Manhattan charts, super over scoring (tie-break winner is recorded manually), DLS.
+
+### Phase 2b: Manual draw canvas (2026-11-10)
+
+The draw is now built by the user, not generated. Teams and players are still registered as before.
+
+| Area | Where |
+|---|---|
+| Canvas model, connection rules, validation, compile to fixtures, labels | `src/domain/draw-canvas.ts` |
+| Build canvases in code (seed, tests) | `src/domain/draw-sketch.ts` |
+| Round robin, fixture numbering, slot labels (what's left of the old engine) | `src/domain/draw.ts` |
+| `divisions.draw_canvas` column | `src/db/schema.ts`, `drizzle/0002_manual_draw_canvas.sql` |
+| `saveDrawDraft`, `publishDraw`, `clearDraw` (unpublish keeps the canvas) | `src/server/services/tournaments.ts`, `src/server/actions.ts` |
+| React Flow canvas: team/group/match boxes, palette (drag or tap), removable links, live checks, autosave, full screen | `src/features/tournaments/draw-builder.tsx` |
+| Draft canvas, Draw tab (read-only), Edit draw until the first match | `src/features/tournaments/tournament-view.tsx` |
+| Wizard no longer asks for a format | `src/features/tournaments/new-tournament-wizard.tsx` |
+
+**Removed:** random and seeded draws, the shuffle/reveal animation, format settings per division (`drawDivision`, `updateDivisionSettings`, `makeDraw`/`knockout`/`splitIntoGroups`).
+
+**Verification**
+- Vitest: 38 tests. New canvas tests cover a hand-built knockout with a 3rd-place match, groups to knockout, single group as league, every error and warning, replacing connections, and labels on half-built canvases. Integration tests cover draft save, refusing an incomplete draw, publish, the lock after a start, and unpublish.
+- `npm run lint`, `tsc` and `npm run build` are clean. The seed script publishes a groups + KO draw and a league through the same path.
+- Browser end-to-end (headless Chrome, production build, throwaway database):
+  - add semis and a final, then drag 6 links between dots;
+  - an illegal link is refused, and an occupied slot is replaced;
+  - live warnings appear;
+  - the draft survives a reload;
+  - publish gives 3 fixtures with correct sources;
+  - the Draw tab is read-only;
+  - in edit mode, removing a link disables Publish and Discard keeps the fixtures;
+  - at 390 px there is no horizontal overflow; dark mode works; no console errors.
+
+**Known gaps / next**
+- No auto-layout or "start from a template" button. Every draw is drawn from scratch (by design for now).
+- Divisions can't gain or lose teams after the tournament is created. The canvas already reconciles if that's added later.

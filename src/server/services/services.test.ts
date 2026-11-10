@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { db } from "@/db";
 import { teamPlayers } from "@/db/schema";
 import { defaultMatchRules } from "@/domain/defaults";
-import { seededRng } from "@/domain/draw";
+import { randomUUID } from "node:crypto";
+import { sketch } from "@/domain/draw-sketch";
 import { NO_EXTRAS } from "@/domain/types";
 import { setupTestDb } from "@/test/db";
 import { clearAllData, exportAll, parseBackup, restoreBackup } from "./backup";
@@ -30,7 +31,7 @@ import {
   teamOfPlayer,
   toggleCaptain,
 } from "./teams";
-import { createTournament, divisionTables, drawDivision, getTournamentDetail } from "./tournaments";
+import { clearDraw, createTournament, divisionTables, getTournamentDetail, publishDraw, saveDrawDraft } from "./tournaments";
 
 setupTestDb();
 
@@ -131,7 +132,7 @@ describe("one team per player", () => {
 });
 
 describe("tournament draw", () => {
-  it("creates divisions by classification and draws each", async () => {
+  it("creates divisions by classification; each draw is built by hand, saved as a draft, then published", async () => {
     const teams = [];
     for (const n of ["G1", "G2", "G3", "G4"]) teams.push(await createTeam({ name: n, category: "female", ageGroup: "u15" }));
     const boys = [await createTeam({ name: "B1", category: "male", ageGroup: "u15" }), await createTeam({ name: "B2", category: "male", ageGroup: "u15" })];
@@ -140,8 +141,8 @@ describe("tournament draw", () => {
       startDate: "2026-12-01",
       rules,
       divisions: [
-        { category: "female", ageGroup: "u15", format: "knockout", teamIds: teams.map((x) => x.id) },
-        { category: "male", ageGroup: "u15", format: "league", teamIds: boys.map((x) => x.id) },
+        { category: "female", ageGroup: "u15", teamIds: teams.map((x) => x.id) },
+        { category: "male", ageGroup: "u15", teamIds: boys.map((x) => x.id) },
       ],
     });
     const detail = (await getTournamentDetail(t.id))!;
@@ -149,14 +150,40 @@ describe("tournament draw", () => {
     expect(detail.tournament.ageCutoffDate).toBe("2026-12-01");
 
     const girls = detail.divisions[0];
-    const draw = await drawDivision(girls.id, { random: true, rng: seededRng(7) });
+    expect(girls.status).toBe("draft");
+    expect(girls.drawCanvas).toBeNull();
+
+    // The user builds the draw by hand: drafts autosave without creating fixtures.
+    const ids = teams.map((x) => x.id);
+    const s = sketch(ids, randomUUID);
+    const sf1 = s.match("semifinal", { team: ids[0] }, { team: ids[3] });
+    const sf2 = s.match("semifinal", { team: ids[1] }, { team: ids[2] });
+    s.match("final", { winner: sf1 }, { winner: sf2 });
+    await saveDrawDraft(girls.id, s.canvas);
+    let after = (await getTournamentDetail(t.id))!;
+    expect(after.divisions[0].drawCanvas?.nodes.filter((n) => n.type === "match")).toHaveLength(3);
+    expect(after.matches.filter((m) => m.divisionId === girls.id)).toHaveLength(0);
+
+    // An incomplete draw can't be published.
+    const broken = { ...s.canvas, edges: s.canvas.edges.filter((e) => e.target !== sf2) };
+    await expect(publishDraw(girls.id, broken)).rejects.toThrow(/empty slot/);
+
+    const draw = await publishDraw(girls.id, s.canvas);
     expect(draw.fixtures).toHaveLength(3); // 2 semis + final
-    const after = (await getTournamentDetail(t.id))!;
-    expect(after.matches.filter((m) => m.divisionId === girls.id)).toHaveLength(3);
-    expect(after.divisions[0].status).toBe("drawn");
-    // redraw is allowed before any match starts
-    await drawDivision(girls.id, { random: true });
+    after = (await getTournamentDetail(t.id))!;
+    const girlsMatches = after.matches.filter((m) => m.divisionId === girls.id);
+    expect(girlsMatches.map((m) => m.id).sort()).toEqual(s.canvas.nodes.filter((n) => n.type === "match").map((n) => n.id).sort());
+    expect(after.divisions[0]).toMatchObject({ status: "drawn", format: "knockout" });
+    // A published draw only changes by publishing again (allowed before any match starts).
+    await expect(saveDrawDraft(girls.id, s.canvas)).rejects.toThrow(/published/);
+    await publishDraw(girls.id, s.canvas);
     expect((await getTournamentDetail(t.id))!.matches.filter((m) => m.divisionId === girls.id)).toHaveLength(3);
+    // Unpublishing keeps the canvas.
+    await clearDraw(girls.id);
+    after = (await getTournamentDetail(t.id))!;
+    expect(after.divisions[0]).toMatchObject({ status: "draft" });
+    expect(after.divisions[0].drawCanvas?.nodes.filter((n) => n.type === "match")).toHaveLength(3);
+    expect(after.matches.filter((m) => m.divisionId === girls.id)).toHaveLength(0);
   });
 
   it("knockout winners flow into the final; draw locks after a start", async () => {
@@ -166,9 +193,13 @@ describe("tournament draw", () => {
       await createPlayersInSquad(tm.id, [`${n}a`, `${n}b`, `${n}c`]);
       ids.push(tm.id);
     }
-    const t = await createTournament({ name: "KO", rules, divisions: [{ category: "open", ageGroup: "open", format: "knockout", teamIds: ids }] });
+    const t = await createTournament({ name: "KO", rules, divisions: [{ category: "open", ageGroup: "open", teamIds: ids }] });
     const div = (await getTournamentDetail(t.id))!.divisions[0];
-    await drawDivision(div.id, { random: false });
+    const s = sketch(ids, randomUUID);
+    const s1 = s.match("semifinal", { team: ids[0] }, { team: ids[3] });
+    const s2 = s.match("semifinal", { team: ids[1] }, { team: ids[2] });
+    s.match("final", { winner: s1 }, { winner: s2 });
+    await publishDraw(div.id, s.canvas);
     const ms = (await getTournamentDetail(t.id))!.matches;
     const semi = ms.find((m) => m.stage === "semifinal")!;
     const final = ms.find((m) => m.stage === "final")!;
@@ -177,7 +208,7 @@ describe("tournament draw", () => {
     const xa = (await getTeam(semi.teamAId!))!.playerIds;
     const xb = (await getTeam(semi.teamBId!))!.playerIds;
     await startMatch(semi.id, { tossWinnerId: semi.teamAId!, tossDecision: "bat", playingXi: { [semi.teamAId!]: xa, [semi.teamBId!]: xb } });
-    await expect(drawDivision(div.id, { random: true })).rejects.toThrow(/locked/);
+    await expect(publishDraw(div.id, s.canvas)).rejects.toThrow(/locked/);
 
     // Team A makes 4 off 1 over (3-a-side: innings ends after 6 legal balls)
     await setCrease(semi.id, { strikerId: xa[0], nonStrikerId: xa[1], bowlerId: xb[0] });
@@ -282,9 +313,11 @@ describe("live scoring", () => {
       await createPlayersInSquad(tm.id, [`${n}a`, `${n}b`, `${n}c`]);
       ids.push(tm.id);
     }
-    const t = await createTournament({ name: "League", rules, divisions: [{ category: "open", ageGroup: "open", format: "league", teamIds: ids }] });
+    const t = await createTournament({ name: "League", rules, divisions: [{ category: "open", ageGroup: "open", teamIds: ids }] });
     const div = (await getTournamentDetail(t.id))!.divisions[0];
-    await drawDivision(div.id, { random: false });
+    const s = sketch(ids, randomUUID);
+    s.group("League", ids);
+    await publishDraw(div.id, s.canvas);
     const [fx] = (await getTournamentDetail(t.id))!.matches;
     const xa = (await getTeam(fx.teamAId!))!.playerIds;
     const xb = (await getTeam(fx.teamBId!))!.playerIds;

@@ -38,6 +38,7 @@ import type {
   TournamentFormat,
   TournamentStatus,
 } from "../domain/types";
+import type { DrawCanvas } from "../domain/draw-canvas";
 
 const timestamps = {
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
@@ -128,6 +129,8 @@ export const divisions = pgTable(
     groupCount: integer().notNull().default(2),
     qualifiersPerGroup: integer().notNull().default(2),
     rules: jsonb().$type<MatchRules>().notNull(),
+    /** The draw as the user drew it (boxes and links). Fixtures are compiled from it on publish. */
+    drawCanvas: jsonb().$type<DrawCanvas>(),
     status: text().$type<DivisionStatus>().notNull().default("draft"),
     position: integer().notNull().default(0),
     ...timestamps,

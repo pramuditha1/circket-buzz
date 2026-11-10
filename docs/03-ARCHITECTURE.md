@@ -123,7 +123,11 @@ Design decisions:
 
 **Scoring a ball** (`recordBall`, one transaction): lock the match row → load innings and balls → validate (impossible combinations, free-hit and wide dismissal rules, bowler set) → insert the ball → derive the new innings state → update the crease (strike rotation, dismissed batter's end left empty, over change clears the bowler) → close the innings and, if it was the second, compute the result, update the match and **fill knockout slots** (`progressDivision`).
 
-**Draw** (`drawDivision`, one transaction): lock the division → refuse if any match has started → shuffle (random) or keep seeding order → generate fixtures with the pure draw engine → replace the division's matches → record groups and seeds.
+**Draw** (manual). The user builds the draw on a React Flow canvas (`features/tournaments/draw-builder.tsx`). The canvas is stored as JSON in `divisions.draw_canvas` (team, group and match boxes, plus links). `domain/draw-canvas.ts` is pure: it validates connections live in the browser and compiles a canvas into fixtures.
+- `saveDrawDraft`: autosaves the canvas of a draft division (no fixtures).
+- `publishDraw` (one transaction): lock the division → refuse if any match has started → re-validate with `compileDraw` → replace the division's matches (match boxes keep their ids as match ids) → record group membership → store the derived format, group count and qualifiers → status `drawn`.
+- `clearDraw` (unpublish): removes the fixtures and keeps the canvas as a draft.
+- `domain/draw-sketch.ts` builds canvases in code for the seed script and tests.
 
 **Knockout progression:** each knockout fixture stores where its teams come from. When a match completes (or group tables finish) the next slots are filled. Undoing the deciding ball reopens the match and clears the slots it had filled.
 

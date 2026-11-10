@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { ageOn, classificationLabel, eligibilityIssues, groupByClassification } from "./classification";
 import { defaultMatchRules } from "./defaults";
-import { knockout, makeDraw, roundRobin, seededRng, seedOrder, shuffle, splitIntoGroups, validateDraw } from "./draw";
+import { roundRobin } from "./draw";
+import { H, compileDraw, connect, connectionError, matchLabels, reconcileCanvas, teamNodeId, type DrawCanvas } from "./draw-canvas";
+import { sketch } from "./draw-sketch";
 import {
   ballLabel,
   creaseAfterBall,
@@ -189,40 +191,120 @@ describe("draw", () => {
     expect(roundRobin(teams, { double: true, stage: "league", newId }).fixtures).toHaveLength(20);
   });
 
-  it("knockout: byes for top seeds, winners feed the next round", () => {
-    expect(seedOrder(8)).toEqual([1, 8, 4, 5, 2, 7, 3, 6]);
-    const f = knockout(["s1", "s2", "s3", "s4", "s5", "s6"].map((teamId) => ({ teamId })), { startRound: 1, newId });
-    // 6 teams → 8 bracket: seeds 1 & 2 get byes → 2 first-round matches, 2 semis, 1 final
-    expect(f.filter((x) => x.round === 1)).toHaveLength(2);
-    const semis = f.filter((x) => x.stage === "semifinal");
-    expect(semis).toHaveLength(2);
-    expect(semis.map((s) => s.teamAId)).toEqual(["s1", "s2"]);
-    expect(semis.every((s) => s.teamBSource?.kind === "match")).toBe(true);
-    const final = f.find((x) => x.stage === "final")!;
-    expect(final.label).toBe("Final");
-    expect(final.teamASource).toMatchObject({ kind: "match", outcome: "winner" });
+});
+
+describe("manual draw canvas", () => {
+  const compile = (c: DrawCanvas, teamIds: string[]) => compileDraw(c, { teamIds, newId, teamName: (id) => id.toUpperCase() });
+  const errorsOf = (c: DrawCanvas, teamIds: string[]) => compile(c, teamIds).issues.filter((i) => i.level === "error").map((i) => i.message);
+
+  it("compiles a hand-built knockout: semis, final and a third-place match", () => {
+    const teams = ["t1", "t2", "t3", "t4"];
+    const s = sketch(teams, newId);
+    const sf1 = s.match("semifinal", { team: "t1" }, { team: "t4" });
+    const sf2 = s.match("semifinal", { team: "t2" }, { team: "t3" });
+    const final = s.match("final", { winner: sf1 }, { winner: sf2 });
+    const third = s.match("round", { loser: sf1 }, { loser: sf2 }, "3rd place play-off");
+    const d = compile(s.canvas, teams);
+    expect(d.issues).toEqual([]);
+    expect(d.format).toBe("knockout");
+    expect(d.fixtures).toHaveLength(4);
+    const byId = new Map(d.fixtures.map((f) => [f.id, f]));
+    expect([byId.get(sf1)!.label, byId.get(sf2)!.label]).toEqual(["Semi-final 1", "Semi-final 2"]);
+    expect(byId.get(sf1)).toMatchObject({ round: 1, teamAId: "t1", teamBId: "t4" });
+    expect(byId.get(final)).toMatchObject({ round: 2, label: "Final", teamAId: null, teamASource: { kind: "match", matchId: sf1, outcome: "winner" } });
+    expect(byId.get(third)).toMatchObject({ label: "3rd place play-off", teamBSource: { kind: "match", matchId: sf2, outcome: "loser" } });
+    expect(d.fixtures.map((f) => f.matchNo)).toEqual([1, 2, 3, 4]);
   });
 
-  it("groups: snake seeding and cross-over semi-finals", () => {
-    expect(splitIntoGroups(["1", "2", "3", "4", "5", "6"], 2)).toEqual([
-      { name: "A", teamIds: ["1", "4", "5"] },
-      { name: "B", teamIds: ["2", "3", "6"] },
+  it("compiles groups into round robins, then group places into the knockout", () => {
+    const teams = ["a1", "a2", "a3", "b1", "b2", "b3"];
+    const s = sketch(teams, newId);
+    const a = s.group("A", ["a1", "a2", "a3"]);
+    const b = s.group("B", ["b1", "b2", "b3"]);
+    const sf1 = s.match("semifinal", { group: a, position: 1 }, { group: b, position: 2 });
+    const sf2 = s.match("semifinal", { group: b, position: 1 }, { group: a, position: 2 });
+    s.match("final", { winner: sf1 }, { winner: sf2 });
+    const d = compile(s.canvas, teams);
+    expect(d.issues).toEqual([]);
+    expect(d).toMatchObject({ format: "groups", groupCount: 2, qualifiersPerGroup: 2 });
+    expect(d.groups).toEqual([
+      { name: "A", teamIds: ["a1", "a2", "a3"] },
+      { name: "B", teamIds: ["b1", "b2", "b3"] },
     ]);
-    const d = makeDraw(["1", "2", "3", "4", "5", "6", "7", "8"], { format: "groups", groupCount: 2, qualifiersPerGroup: 2, newId });
-    expect(d.fixtures.filter((x) => x.stage === "group")).toHaveLength(12);
-    const semis = d.fixtures.filter((x) => x.stage === "semifinal");
-    expect(semis.map((s) => [s.teamASource, s.teamBSource])).toEqual([
-      [{ kind: "group", group: "A", position: 1 }, { kind: "group", group: "B", position: 2 }],
-      [{ kind: "group", group: "B", position: 1 }, { kind: "group", group: "A", position: 2 }],
+    const group = d.fixtures.filter((f) => f.stage === "group");
+    expect(group).toHaveLength(6);
+    const semis = d.fixtures.filter((f) => f.stage === "semifinal");
+    expect(semis.map((f) => f.teamASource)).toEqual([
+      { kind: "group", group: "A", position: 1 },
+      { kind: "group", group: "B", position: 1 },
     ]);
-    expect(d.fixtures.map((x) => x.matchNo)).toEqual(d.fixtures.map((_, i) => i + 1));
-    expect(Math.min(...semis.map((s) => s.round))).toBeGreaterThan(Math.max(...d.fixtures.filter((x) => x.stage === "group").map((x) => x.round)));
+    // Knockout rounds come after every group round (3 teams → 3 rounds with byes).
+    expect(Math.min(...semis.map((f) => f.round))).toBe(4);
+    expect(d.fixtures.find((f) => f.stage === "final")!.round).toBe(5);
   });
 
-  it("validates impossible setups and shuffles reproducibly", () => {
-    expect(validateDraw(1, { format: "league" })).toMatch(/at least 2/);
-    expect(validateDraw(5, { format: "groups", groupCount: 3 })).toMatch(/6 teams/);
-    expect(shuffle([1, 2, 3, 4, 5], seededRng(42))).toEqual(shuffle([1, 2, 3, 4, 5], seededRng(42)));
+  it("a single group with no matches is a league", () => {
+    const s = sketch(["x", "y", "z"], newId, { doubleRoundRobin: true });
+    s.group("League", ["x", "y", "z"]);
+    const d = compile(s.canvas, ["x", "y", "z"]);
+    expect(d.format).toBe("league");
+    expect(d.fixtures).toHaveLength(6);
+    expect(d.fixtures.every((f) => f.stage === "league" && f.groupName === undefined)).toBe(true);
+  });
+
+  it("reports empty slots, small groups, missing places, loops and unplaced teams", () => {
+    const teams = ["p", "q", "r"];
+    const s = sketch(teams, newId);
+    const g = s.group("A", ["p"]);
+    const m = s.match("final", { group: g, position: 3 }, { team: "q" });
+    const errs = errorsOf(s.canvas, teams);
+    expect(errs).toContain("Group A needs at least 2 teams.");
+    expect(errs).toContain("Group A has no 3rd place.");
+    const warnings = compile(s.canvas, teams).issues.filter((i) => i.level === "warning");
+    expect(warnings.map((w) => w.message)).toEqual(["R isn't in the draw yet."]);
+
+    // A slot left empty.
+    const lone = sketch(teams, newId);
+    lone.match("final", { team: "p" }, { team: "q" });
+    const half = { ...lone.canvas, edges: lone.canvas.edges.filter((e) => e.targetHandle !== H.b) };
+    expect(errorsOf(half, teams)).toEqual(["Final has an empty slot."]);
+
+    // A loop can't be drawn, and a hand-edited one is still caught.
+    expect(connectionError(s.canvas, { source: m, sourceHandle: H.winner, target: m, targetHandle: H.a })).toMatch(/itself/);
+    const loop = sketch(["p", "q", "r", "s"], newId);
+    const m1 = loop.match("round", { team: "p" }, { team: "q" });
+    const m2 = loop.match("round", { winner: m1 }, { team: "r" });
+    expect(connectionError(loop.canvas, { source: m2, sourceHandle: H.winner, target: m1, targetHandle: H.a })).toMatch(/loop/);
+    const forced: DrawCanvas = {
+      ...loop.canvas,
+      edges: [...loop.canvas.edges.filter((e) => !(e.target === m1 && e.targetHandle === H.a)), { id: "x", source: m2, sourceHandle: H.winner, target: m1, targetHandle: H.a }],
+    };
+    expect(errorsOf(forced, ["p", "q", "r", "s"])).toContain("Matches form a loop: a match can't feed itself.");
+    expect(errorsOf(reconcileCanvas(null, teams), teams)).toEqual(["Add a group or a match to start the draw."]);
+  });
+
+  it("connecting replaces what was there: slot input, used output, and a team's old group", () => {
+    const s = sketch(["p", "q", "r"], newId);
+    const g1 = s.group("A", ["p", "q"]);
+    const g2 = s.group("B", ["r"]);
+    const m = s.match("final", { team: "p" }, { team: "q" });
+    let c = connect(s.canvas, { source: teamNodeId("r"), sourceHandle: H.out, target: m, targetHandle: H.a });
+    expect(c.edges.filter((e) => e.target === m && e.targetHandle === H.a).map((e) => e.source)).toEqual([teamNodeId("r")]);
+    c = connect(c, { source: teamNodeId("p"), sourceHandle: H.out, target: g2, targetHandle: H.in });
+    expect(c.edges.filter((e) => e.source === teamNodeId("p") && (e.target === g1 || e.target === g2)).map((e) => e.target)).toEqual([g2]);
+    expect(connectionError(c, { source: teamNodeId("q"), sourceHandle: H.out, target: m, targetHandle: H.a })).toMatch(/itself/);
+    expect(connectionError(c, { source: g1, sourceHandle: H.pos(1), target: g2, targetHandle: H.in })).toMatch(/match slot/);
+  });
+
+  it("labels matches even while the draw is incomplete, and keeps team nodes in sync", () => {
+    const s = sketch(["p", "q"], newId);
+    const a = s.match("semifinal", { team: "p" }, { team: "q" });
+    const b = s.match("semifinal", { team: "p" }, { team: "q" });
+    const labels = matchLabels(s.canvas);
+    expect([labels.get(a)!.label, labels.get(b)!.label]).toEqual(["Semi-final 1", "Semi-final 2"]);
+    const synced = reconcileCanvas(s.canvas, ["q", "new"]);
+    expect(synced.nodes.filter((n) => n.type === "team").map((n) => n.id)).toEqual([teamNodeId("q"), teamNodeId("new")]);
+    expect(synced.edges.some((e) => e.source === teamNodeId("p"))).toBe(false);
   });
 });
 

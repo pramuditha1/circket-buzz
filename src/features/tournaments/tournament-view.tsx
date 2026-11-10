@@ -5,36 +5,35 @@ import {
   CalendarDays,
   CircleAlert,
   GitBranch,
+  Grid2x2,
   ListOrdered,
+  Lock,
   MapPin,
-  RotateCcw,
-  Settings2,
-  Shuffle,
+  PencilRuler,
   Sparkles,
   Table2,
   Trash2,
   Trophy,
   Users,
+  Workflow,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
-import { toast } from "sonner";
+import { useState } from "react";
 import { MatchCard } from "@/components/match-card";
 import { ClassificationPill } from "@/components/pickers";
 import { TeamBadge } from "@/components/team-badge";
 import { Button } from "@/components/ui/button";
-import { ChoiceTiles } from "@/components/ui/choice";
 import { Card, EmptyState, Pill } from "@/components/ui/misc";
-import { Confirm, Modal } from "@/components/ui/modal";
-import { Stepper, ToggleRow } from "@/components/ui/stepper";
+import { Confirm } from "@/components/ui/modal";
 import { formatNrr, type TableRow } from "@/domain/stats";
+import type { DrawCanvas } from "@/domain/draw-canvas";
 import type { MatchStage, TournamentFormat } from "@/domain/types";
-import { FORMAT_OPTIONS } from "@/features/tournaments/new-tournament-wizard";
+import { DrawBuilder } from "@/features/tournaments/draw-builder";
 import { Leaderboards, type LeaderboardsData } from "@/features/stats/leaderboards";
-import { call, settle } from "@/lib/act";
+import { settle } from "@/lib/act";
 import { cn, formatDate, plural } from "@/lib/utils";
-import { clearDrawAction, deleteTournamentAction, drawDivisionAction, updateDivisionAction } from "@/server/actions";
+import { deleteTournamentAction } from "@/server/actions";
 import type { MatchListItem } from "@/server/services/matches";
 
 export interface TeamInfo {
@@ -64,7 +63,15 @@ export interface DivisionData {
   tables: { groupName: string; rows: TableRow[]; complete: boolean }[];
   started: boolean;
   stats: LeaderboardsData;
+  /** The draw as drawn on the canvas (null until the user starts building). */
+  canvas: DrawCanvas | null;
 }
+
+const FORMAT_LABELS: Record<TournamentFormat, { label: string; icon: React.ReactNode }> = {
+  league: { label: "League", icon: <ListOrdered /> },
+  knockout: { label: "Knockout", icon: <GitBranch /> },
+  groups: { label: "Groups + KO", icon: <Grid2x2 /> },
+};
 
 export interface TournamentData {
   id: string;
@@ -79,7 +86,7 @@ export interface TournamentData {
   teams: Record<string, TeamInfo>;
 }
 
-type Tab = "fixtures" | "table" | "teams" | "stats";
+type Tab = "fixtures" | "draw" | "table" | "teams" | "stats";
 
 export function TournamentView({ t }: { t: TournamentData }) {
   const router = useRouter();
@@ -164,8 +171,11 @@ export function TournamentView({ t }: { t: TournamentData }) {
 function DivisionPanel({ t, d }: { t: TournamentData; d: DivisionData }) {
   const hasTable = d.format !== "knockout";
   const [tab, setTab] = useState<Tab>("fixtures");
+  const [editing, setEditing] = useState(false);
+  const builderTeams = d.teams.map(({ teamId }) => t.teams[teamId]).filter(Boolean);
   const tabs: { key: Tab; label: string; icon: React.ReactNode }[] = [
     { key: "fixtures", label: d.format === "knockout" ? "Bracket" : "Fixtures", icon: d.format === "knockout" ? <GitBranch /> : <ListOrdered /> },
+    ...(d.canvas ? [{ key: "draw" as Tab, label: "Draw", icon: <Workflow /> }] : []),
     ...(hasTable ? [{ key: "table" as Tab, label: "Table", icon: <Table2 /> }] : []),
     { key: "teams", label: "Teams", icon: <Users /> },
     { key: "stats", label: "Stats", icon: <Sparkles /> },
@@ -177,7 +187,11 @@ function DivisionPanel({ t, d }: { t: TournamentData; d: DivisionData }) {
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="text-2xl font-bold">{d.name}</h2>
         <ClassificationPill category={d.category} ageGroupKey={d.ageGroup} />
-        <Pill>{FORMAT_OPTIONS.find((f) => f.value === d.format)?.label}</Pill>
+        {d.status !== "draft" && (
+          <Pill className="gap-1 [&_svg]:size-3.5">
+            {FORMAT_LABELS[d.format].icon} {FORMAT_LABELS[d.format].label}
+          </Pill>
+        )}
         {d.status === "completed" && <Pill className="bg-primary-soft text-primary-soft-foreground">Completed</Pill>}
       </div>
 
@@ -192,7 +206,15 @@ function DivisionPanel({ t, d }: { t: TournamentData; d: DivisionData }) {
       )}
 
       {d.status === "draft" ? (
-        <DrawSetup t={t} d={d} />
+        <DrawSetup d={d} teams={builderTeams} />
+      ) : editing ? (
+        <section className="space-y-3" aria-label="Edit draw">
+          <h3 className="flex items-center gap-2 text-lg font-bold">
+            <PencilRuler className="size-5 text-primary" /> Edit the draw
+          </h3>
+          <p className="text-sm text-muted-foreground">Publishing replaces this division&apos;s fixtures. You can edit until the first match starts.</p>
+          <DrawBuilder divisionId={d.id} teams={builderTeams} canvas={d.canvas} mode="edit" onDone={() => setEditing(false)} />
+        </section>
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Division views">
@@ -210,9 +232,18 @@ function DivisionPanel({ t, d }: { t: TournamentData; d: DivisionData }) {
                 {x.icon} {x.label}
               </button>
             ))}
-            {!d.started && <RedrawMenu d={d} />}
+            {d.started ? (
+              <span className="ml-auto inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <Lock className="size-3.5" /> Draw locked: matches have started
+              </span>
+            ) : (
+              <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setEditing(true)}>
+                <PencilRuler className="size-4" /> Edit draw
+              </Button>
+            )}
           </div>
           {tab === "fixtures" && <Fixtures d={d} />}
+          {tab === "draw" && <DrawBuilder key={JSON.stringify(d.canvas)} divisionId={d.id} teams={builderTeams} canvas={d.canvas} mode="view" />}
           {tab === "table" && <Tables d={d} teams={t.teams} />}
           {tab === "teams" && <TeamsList d={d} teams={t.teams} />}
           {tab === "stats" && <Leaderboards data={d.stats} emptyText="Stats appear once matches in this division are scored." />}
@@ -222,200 +253,24 @@ function DivisionPanel({ t, d }: { t: TournamentData; d: DivisionData }) {
   );
 }
 
-// ─── Draw setup & reveal ────────────────────────────────────────────────────
+// ─── Draw builder (draft) ───────────────────────────────────────────────────
 
-function FormatSettings({ d }: { d: DivisionData }) {
-  const update = (patch: Parameters<typeof updateDivisionAction>[1]) => void settle(updateDivisionAction(d.id, patch));
+function DrawSetup({ d, teams }: { d: DivisionData; teams: TeamInfo[] }) {
   return (
-    <div className="space-y-4">
-      <ChoiceTiles label="Format" value={d.format} onChange={(format) => update({ format })} options={FORMAT_OPTIONS} columns={3} />
-      {d.format === "league" && (
-        <ToggleRow label="Play each other twice" checked={d.doubleRoundRobin} onChange={(v) => update({ doubleRoundRobin: v })} />
-      )}
-      {d.format === "groups" && (
-        <div className="flex flex-wrap gap-6">
-          <Stepper label="Groups" value={d.groupCount} min={1} max={Math.max(1, Math.floor(d.teams.length / 2))} onChange={(v) => update({ groupCount: v })} />
-          <Stepper label="Qualify per group" value={d.qualifiersPerGroup} min={1} max={4} onChange={(v) => update({ qualifiersPerGroup: v })} />
-        </div>
-      )}
-    </div>
-  );
-}
-
-function DrawSetup({ t, d }: { t: TournamentData; d: DivisionData }) {
-  const [reveal, setReveal] = useState<null | { random: boolean }>(null);
-  return (
-    <Card className="p-5 sm:p-6">
-      <div className="mb-5 flex items-center gap-3">
-        <div className="grid size-12 place-items-center rounded-2xl bg-primary-soft text-primary-soft-foreground">
-          <Shuffle className="size-6" />
+    <section className="space-y-4" aria-label="Build the draw">
+      <div className="flex items-center gap-3">
+        <div className="grid size-12 shrink-0 place-items-center rounded-2xl bg-primary-soft text-primary-soft-foreground">
+          <Workflow className="size-6" />
         </div>
         <div>
-          <h3 className="text-lg font-bold">Make the draw</h3>
+          <h3 className="text-lg font-bold">Build the draw</h3>
           <p className="text-sm text-muted-foreground">
-            {plural(d.teams.length, "team")} in {d.name}. Pick the format, then draw.
+            {plural(d.teams.length, "team")} in {d.name}. Drag teams into groups and matches, link winners to the next round, then publish.
           </p>
         </div>
       </div>
-      <ul className="mb-5 flex flex-wrap gap-2">
-        {d.teams.map(({ teamId }, i) => {
-          const tm = t.teams[teamId];
-          return (
-            <li key={teamId} className="inline-flex items-center gap-2 rounded-full bg-surface-muted py-1 pr-3 pl-1 text-sm font-medium">
-              <TeamBadge colour={tm.colour} icon={tm.icon} size="xs" />
-              {tm.name}
-              <span className="text-xs text-muted-foreground">#{i + 1}</span>
-            </li>
-          );
-        })}
-      </ul>
-      <FormatSettings d={d} />
-      <div className="mt-6 flex flex-wrap gap-2">
-        <Button size="lg" onClick={() => setReveal({ random: true })}>
-          <Shuffle className="size-5" /> Random draw
-        </Button>
-        <Button size="lg" variant="outline" onClick={() => setReveal({ random: false })}>
-          <ListOrdered className="size-5" /> Seeded (in this order)
-        </Button>
-      </div>
-      {reveal && <DrawReveal t={t} d={d} random={reveal.random} onClose={() => setReveal(null)} />}
-    </Card>
-  );
-}
-
-function RedrawMenu({ d }: { d: DivisionData }) {
-  const [open, setOpen] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
-  return (
-    <>
-      <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setOpen(true)}>
-        <Settings2 className="size-4" /> Format / redraw
-      </Button>
-      <Modal open={open} onOpenChange={setOpen} title={`${d.name}: format`} description="You can change the format or redo the draw until the first match starts.">
-        <div className="space-y-6 pt-2">
-          <p className="text-sm text-muted-foreground">Changing the format clears the current fixtures. Then make a new draw.</p>
-          <Button variant="danger-soft" onClick={() => setConfirmClear(true)}>
-            <RotateCcw className="size-5" /> Clear fixtures and redraw
-          </Button>
-        </div>
-      </Modal>
-      <Confirm
-        open={confirmClear}
-        onOpenChange={setConfirmClear}
-        title="Clear this draw?"
-        description="All fixtures in this division are removed. No matches have started, so nothing is lost."
-        confirmLabel="Clear draw"
-        icon={<RotateCcw className="size-6" />}
-        onConfirm={async () => {
-          if ((await settle(clearDrawAction(d.id), { success: "Draw cleared" })).ok) setOpen(false);
-        }}
-      />
-    </>
-  );
-}
-
-interface DrawOutcome {
-  groups: { name: string; teamIds: string[] }[];
-  fixtures: { id: string; label: string; round: number; stage: MatchStage; teamAId: string | null; teamBId: string | null; groupName: string | null }[];
-}
-
-function DrawReveal({ t, d, random, onClose }: { t: TournamentData; d: DivisionData; random: boolean; onClose: () => void }) {
-  const router = useRouter();
-  const [phase, setPhase] = useState<"shuffling" | "reveal">("shuffling");
-  const [outcome, setOutcome] = useState<DrawOutcome | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    const started = Date.now();
-    void call(drawDivisionAction(d.id, { random })).then((r) => {
-      if (!alive) return;
-      if (!r) return setFailed(true);
-      setOutcome(r);
-      // Let the shuffle play for a moment: it's part of the fun.
-      setTimeout(() => alive && setPhase("reveal"), Math.max(0, 1600 - (Date.now() - started)));
-    });
-    return () => {
-      alive = false;
-    };
-  }, [d.id, random]);
-
-  function finish() {
-    onClose();
-    router.refresh();
-    toast.success(`${d.name} draw is set`);
-  }
-
-  const team = (id: string | null) => (id ? t.teams[id] : null);
-
-  return (
-    <Modal open onOpenChange={(o) => !o && (outcome ? finish() : onClose())} title={phase === "shuffling" ? "Shuffling…" : `${d.name}: the draw`} className="sm:max-w-2xl">
-      {failed ? (
-        <p className="py-6 text-center text-muted-foreground">The draw couldn&apos;t be made.</p>
-      ) : phase === "shuffling" ? (
-        <div className="flex flex-wrap justify-center gap-3 py-10" aria-live="polite">
-          {d.teams.map(({ teamId }, i) => {
-            const tm = t.teams[teamId];
-            return (
-              <span key={teamId} className="animate-shuffle" style={{ animationDelay: `${(i % 5) * 90}ms` }}>
-                <TeamBadge colour={tm.colour} icon={tm.icon} size="lg" label={tm.name} />
-              </span>
-            );
-          })}
-        </div>
-      ) : (
-        outcome && (
-          <div className="space-y-5 pb-2">
-            {outcome.groups.length > 0 && (
-              <div className="grid gap-3 sm:grid-cols-2">
-                {outcome.groups.map((g, gi) => (
-                  <div key={g.name} className="animate-rise-in rounded-2xl border border-border p-3" style={{ animationDelay: `${gi * 150}ms` }}>
-                    <p className="mb-2 font-bold">Group {g.name}</p>
-                    <ul className="space-y-1.5">
-                      {g.teamIds.map((id, i) => (
-                        <li key={id} className="flex animate-rise-in items-center gap-2" style={{ animationDelay: `${gi * 150 + i * 120 + 200}ms` }}>
-                          <TeamBadge colour={team(id)!.colour} icon={team(id)!.icon} size="xs" /> {team(id)!.name}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            )}
-            <ul className="space-y-2">
-              {outcome.fixtures
-                .filter((f) => f.teamAId && f.teamBId)
-                .slice(0, 16)
-                .map((f, i) => (
-                  <li
-                    key={f.id}
-                    className="flex animate-rise-in items-center gap-3 rounded-2xl bg-surface-muted p-2.5"
-                    style={{ animationDelay: `${(outcome.groups.length ? 600 : 0) + i * 110}ms` }}
-                  >
-                    <span className="w-16 shrink-0 text-xs font-semibold text-muted-foreground">{f.groupName ? `Grp ${f.groupName}` : `R${f.round}`}</span>
-                    <span className="flex min-w-0 flex-1 items-center justify-end gap-2 truncate text-right font-semibold">
-                      {team(f.teamAId)!.name} <TeamBadge colour={team(f.teamAId)!.colour} icon={team(f.teamAId)!.icon} size="xs" />
-                    </span>
-                    <span className="text-xs font-bold text-muted-foreground">vs</span>
-                    <span className="flex min-w-0 flex-1 items-center gap-2 truncate font-semibold">
-                      <TeamBadge colour={team(f.teamBId)!.colour} icon={team(f.teamBId)!.icon} size="xs" /> {team(f.teamBId)!.name}
-                    </span>
-                  </li>
-                ))}
-            </ul>
-            <p className="text-center text-sm text-muted-foreground">
-              {plural(outcome.fixtures.length, "fixture")} created
-              {outcome.fixtures.some((f) => !f.teamAId || !f.teamBId) && " · later rounds fill in as results arrive"}
-            </p>
-            <div className="flex justify-end">
-              <Button size="lg" onClick={finish}>
-                <Trophy className="size-5" /> Let&apos;s play
-              </Button>
-            </div>
-          </div>
-        )
-      )}
-    </Modal>
+      <DrawBuilder divisionId={d.id} teams={teams} canvas={d.canvas} mode="draft" />
+    </section>
   );
 }
 

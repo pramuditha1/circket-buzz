@@ -77,6 +77,7 @@ export async function loadTournamentView(id: string): Promise<TournamentData | n
       ),
       tables: tables.tables,
       started: raw.some((m) => m.status !== "scheduled"),
+      canvas: d.drawCanvas ?? null,
       stats: await getLeaderboards({ divisionId: d.id }, 5).then(({ boards, players: pl, playerTeam, matchCount }) => ({ boards, players: pl, playerTeam, matchCount })),
     });
   }

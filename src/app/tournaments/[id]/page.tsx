@@ -1,3 +1,4 @@
+import "@xyflow/react/dist/style.css";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { TournamentView } from "@/features/tournaments/tournament-view";

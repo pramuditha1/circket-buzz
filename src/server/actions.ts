@@ -8,7 +8,8 @@
  */
 import { refresh } from "next/cache";
 import { z } from "zod";
-import { AGE_GROUP_KEYS, DISMISSAL_KINDS, PLAYER_ROLES, TEAM_CATEGORIES, TOURNAMENT_FORMATS } from "@/domain/types";
+import { KO_STAGES } from "@/domain/draw-canvas";
+import { AGE_GROUP_KEYS, DISMISSAL_KINDS, PLAYER_ROLES, TEAM_CATEGORIES } from "@/domain/types";
 import * as backup from "./services/backup";
 import { UserError } from "./services/errors";
 import * as matchesSvc from "./services/matches";
@@ -141,10 +142,6 @@ const divisionInput = z.object({
   name: z.string().trim().max(60).optional(),
   category,
   ageGroup,
-  format: z.enum(TOURNAMENT_FORMATS),
-  doubleRoundRobin: z.boolean().optional(),
-  groupCount: z.number().int().min(1).max(8).optional(),
-  qualifiersPerGroup: z.number().int().min(1).max(8).optional(),
   teamIds: z.array(id).min(2, "Each division needs at least 2 teams."),
 });
 
@@ -166,24 +163,39 @@ export async function deleteTournamentAction(tournamentId: string) {
   return run(() => tournamentsSvc.deleteTournament(id.parse(tournamentId)));
 }
 
-export async function updateDivisionAction(divisionId: string, patch: { format?: string; doubleRoundRobin?: boolean; groupCount?: number; qualifiersPerGroup?: number }) {
-  return run(() =>
-    tournamentsSvc.updateDivisionSettings(
-      id.parse(divisionId),
-      divisionInput.pick({ format: true, doubleRoundRobin: true, groupCount: true, qualifiersPerGroup: true }).partial().parse(patch),
-    ),
-  );
+const xy = z.object({ x: z.number().finite(), y: z.number().finite() });
+const nodeId = z.string().min(1).max(80);
+const handle = z.string().max(20).nullable().optional();
+const drawCanvas = z.object({
+  version: z.literal(1),
+  doubleRoundRobin: z.boolean(),
+  nodes: z
+    .array(
+      z.discriminatedUnion("type", [
+        z.object({ id: nodeId, type: z.literal("team"), position: xy, data: z.object({ teamId: id }) }),
+        z.object({ id: nodeId, type: z.literal("group"), position: xy, data: z.object({ name: z.string().trim().max(24) }) }),
+        z.object({
+          id: nodeId,
+          type: z.literal("match"),
+          position: xy,
+          data: z.object({ label: z.string().trim().max(40).optional(), stage: z.enum(KO_STAGES) }),
+        }),
+      ]),
+    )
+    .max(400),
+  edges: z.array(z.object({ id: z.string().min(1).max(200), source: nodeId, sourceHandle: handle, target: nodeId, targetHandle: handle })).max(1200),
+});
+
+/** Autosave of a draft canvas: no page refresh, so dragging stays smooth. */
+export async function saveDrawDraftAction(divisionId: string, canvas: z.input<typeof drawCanvas>) {
+  return run(() => tournamentsSvc.saveDrawDraft(id.parse(divisionId), drawCanvas.parse(canvas)), { refresh: false });
 }
 
-/** Returns the draw so the UI can animate it before refreshing. */
-export async function drawDivisionAction(divisionId: string, opts: { random: boolean; order?: string[] }) {
-  return run(
-    async () => {
-      const r = await tournamentsSvc.drawDivision(id.parse(divisionId), { random: opts.random, order: opts.order ? z.array(id).parse(opts.order) : undefined });
-      return { groups: r.groups, fixtures: r.fixtures.map((f) => ({ id: f.id, label: f.label, round: f.round, stage: f.stage, teamAId: f.teamAId, teamBId: f.teamBId, groupName: f.groupName ?? null })) };
-    },
-    { refresh: false },
-  );
+export async function publishDrawAction(divisionId: string, canvas: z.input<typeof drawCanvas>) {
+  return run(async () => {
+    const r = await tournamentsSvc.publishDraw(id.parse(divisionId), drawCanvas.parse(canvas));
+    return { fixtures: r.fixtures.length, format: r.format };
+  });
 }
 
 export async function clearDrawAction(divisionId: string) {
