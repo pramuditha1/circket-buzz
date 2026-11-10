@@ -1,11 +1,20 @@
 "use client";
 
-import { Check } from "lucide-react";
+import { Check, Mars, UsersRound, Venus } from "lucide-react";
 import { RadioGroup } from "radix-ui";
 import { ROLE_META } from "@/components/cricket-icons";
-import { ChoiceTiles } from "@/components/ui/choice";
+import { ChoiceTiles, Segmented } from "@/components/ui/choice";
 import { TEAM_ICONS } from "@/components/team-icons";
-import { PLAYER_ROLES, type PlayerRole } from "@/domain/types";
+import { AGE_GROUPS, categoryLabel, classificationLabel } from "@/domain/classification";
+import {
+  AGE_GROUP_KEYS,
+  PLAYER_ROLES,
+  TEAM_CATEGORIES,
+  type AgeGroupKey,
+  type Gender,
+  type PlayerRole,
+  type TeamCategory,
+} from "@/domain/types";
 import { TEAM_COLOURS, teamColour } from "@/lib/palette";
 import { TEAM_ICON_KEYS } from "@/lib/team-icon-keys";
 import { cn } from "@/lib/utils";
@@ -117,5 +126,109 @@ export function RoleChip({
     >
       {body}
     </button>
+  );
+}
+
+// ─── Classification ─────────────────────────────────────────────────────────
+
+export function CategoryIcon({ category, className }: { category: TeamCategory; className?: string }) {
+  if (category === "male") return <Mars className={className} />;
+  if (category === "female") return <Venus className={className} />;
+  return <UsersRound className={className} />;
+}
+
+/** Boys / Girls / Mixed tiles (labels switch to Men / Women / Open for adult age groups). */
+export function CategoryPicker({
+  value,
+  ageGroupKey,
+  onChange,
+}: {
+  value: TeamCategory;
+  ageGroupKey: AgeGroupKey;
+  onChange: (c: TeamCategory) => void;
+}) {
+  return (
+    <ChoiceTiles
+      label="Team category"
+      value={value}
+      onChange={onChange}
+      columns={3}
+      size="sm"
+      options={TEAM_CATEGORIES.map((c) => ({
+        value: c,
+        label: categoryLabel(c, ageGroupKey),
+        icon: <CategoryIcon category={c} />,
+      }))}
+    />
+  );
+}
+
+/** Age group chips: U11 … U19, Open, 40+. */
+export function AgeGroupPicker({ value, onChange }: { value: AgeGroupKey; onChange: (a: AgeGroupKey) => void }) {
+  return (
+    <RadioGroup.Root
+      aria-label="Age group"
+      value={value}
+      onValueChange={(v) => onChange(v as AgeGroupKey)}
+      className="flex flex-wrap gap-2"
+    >
+      {AGE_GROUP_KEYS.map((k) => {
+        const ag = AGE_GROUPS[k];
+        return (
+          <RadioGroup.Item
+            key={k}
+            value={k}
+            title={ag.label}
+            className="h-11 min-w-14 rounded-xl border-2 border-border bg-surface px-3 text-sm font-semibold text-muted-foreground transition hover:border-primary/40 data-[state=checked]:border-primary data-[state=checked]:bg-primary-soft data-[state=checked]:text-primary-soft-foreground"
+          >
+            {ag.short}
+            <span className="sr-only"> ({ag.label})</span>
+          </RadioGroup.Item>
+        );
+      })}
+    </RadioGroup.Root>
+  );
+}
+
+/** Small pill: "U15 Girls" with a category icon. */
+export function ClassificationPill({
+  category,
+  ageGroupKey,
+  className,
+}: {
+  category: TeamCategory;
+  ageGroupKey: AgeGroupKey;
+  className?: string;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap",
+        category === "female"
+          ? "bg-pink-100 text-pink-800 dark:bg-pink-950 dark:text-pink-200"
+          : category === "male"
+            ? "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200"
+            : "bg-surface-muted text-muted-foreground",
+        className,
+      )}
+    >
+      <CategoryIcon category={category} className="size-3.5" />
+      {classificationLabel(category, ageGroupKey)}
+    </span>
+  );
+}
+
+export function GenderPicker({ value, onChange }: { value: Gender | null; onChange: (g: Gender | null) => void }) {
+  return (
+    <Segmented<"male" | "female" | "unset">
+      label="Gender"
+      value={value ?? "unset"}
+      onChange={(v) => onChange(v === "unset" ? null : v)}
+      options={[
+        { value: "male", label: "Male", icon: <Mars /> },
+        { value: "female", label: "Female", icon: <Venus /> },
+        { value: "unset", label: "Not set" },
+      ]}
+    />
   );
 }

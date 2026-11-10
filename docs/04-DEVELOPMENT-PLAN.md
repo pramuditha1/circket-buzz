@@ -5,12 +5,13 @@ Each phase is implemented, tested (unit tests, build, and a manual run), committ
 | Phase | Scope | Status |
 |---|---|---|
 | **0. Discovery** | Product/BA analysis, market research, architecture, this plan | ✅ Done |
-| **1. Foundation + Registration** | Static-export setup, design system and app shell, Dexie schema (all tables), player pool, teams with squad builder, backup/restore (JSON), storage persistence | ✅ Done |
-| **2. Tournaments + Draw** | Tournament wizard (format tiles, rule steppers, team picker), draw engine (round robin, knockout with byes, groups → KO), animated draw reveal, fixtures view, quick match | ⏳ Next |
-| **3. Live Scoring** | Scoring engine (domain + tests), toss animation, playing XI, openers, scoring pad, extras and dismissal sheets, bowler/batter pickers, undo, innings break, result | ⬜ |
-| **4. Scorecards + Table** | Full scorecard (batting, bowling, extras, FoW, partnerships), match summary, points table with NRR, knockout progression | ⬜ |
-| **5. Stats + Leaderboards** | Tournament and overall leaderboards (runs, HS, wickets, BBI, best fielder, SR, economy), player profiles, CSV export, worm/Manhattan charts | ⬜ |
-| **6. PWA + Polish + Deploy** | Manifest, service worker/offline cache, install prompt, backup reminders, accessibility pass, Vercel deployment | ⬜ |
+| **1. Foundation + Registration** | Design system and app shell, player pool, teams with squad builder, backup/restore (JSON). Browser-storage version, later replaced by Phase 1b | ✅ Done |
+| **1b. PostgreSQL + Classification** | Local PostgreSQL via Drizzle ORM (migrations, seed, export/import), team category and age group, player gender and date of birth, eligibility checks | ✅ Done |
+| **2. Tournaments + Draw** | Tournament wizard (format tiles, rule steppers, team picker), draw engine (round robin, knockout with byes, groups → KO), animated draw reveal, fixtures view, quick match | ✅ Done |
+| **3. Live Scoring** | Scoring engine (domain + tests), toss animation, playing XI, openers, scoring pad, extras and dismissal sheets, bowler/batter pickers, undo, innings break, result | ✅ Done |
+| **4. Scorecards + Table** | Full scorecard (batting, bowling, extras, FoW), match summary, points table with NRR, knockout progression | ✅ Done |
+| **5. Stats + Leaderboards** | Tournament and overall leaderboards (runs, HS, wickets, BBI, best fielder, SR, economy), player profiles | ✅ Done (CSV export and charts deferred) |
+| **6. Cloud + Polish + Deploy** | Move to a cloud Postgres, Vercel deployment, backup reminders, CSV export, worm/Manhattan charts, accessibility pass | ⬜ Next |
 
 ---
 
@@ -57,3 +58,28 @@ Each phase is implemented, tested (unit tests, build, and a manual run), committ
 **Known gaps / carried forward**
 - Backup reminder banner (time or matches since the last backup) arrives with scoring (Phase 3/6), when matches exist.
 - Players can be in several teams at once. A tournament will warn about shared players (Phase 2).
+
+### Phases 1b to 5: Delivered (2026-11-10)
+
+| Area | Where |
+|---|---|
+| Schema, migrations, DB client | `src/db/schema.ts`, `drizzle/`, `src/db/index.ts` |
+| Classification and eligibility | `src/domain/classification.ts`, team and player editors, tournament Teams tab |
+| Draw engine (round robin by circle method, knockout with seeded byes, snake-seeded groups then cross-over knockout) | `src/domain/draw.ts` |
+| Scoring engine (extras, strike rotation, free hit, dismissals, over and bowler rules, results, undo) | `src/domain/scoring.ts`, `src/server/services/matches.ts` |
+| Stats, leaderboards, points table with NRR | `src/domain/stats.ts`, `src/server/services/stats.ts` |
+| Tournament wizard, animated draw, bracket, tables | `src/features/tournaments/*` |
+| Toss and playing XI, live scoring pad, scorecard, result and tie-break | `src/features/matches/*` |
+| Leaderboards and player profile | `src/features/stats/*`, `src/features/players/player-profile.tsx` |
+| Backup, restore, DB info, cloud-migration guide | `src/server/services/backup.ts`, `src/features/settings/*`, `scripts/*` |
+
+**Verification**
+- Vitest: 31 tests. 19 are pure-domain (rules, draw, classification, stats). 12 are integration tests against a real Postgres: full knockout match scored ball by ball, undo reopening a match and clearing the next-round slot, league table update, backup round trip, and import of the old browser-format backup.
+- `npm run lint`, `tsc` and `npm run build` are clean.
+- Browser end-to-end (headless Chrome against a production build and a throwaway database): create a Women's Open team, eligibility flag, wizard, knockout draw reveal, toss, XI, score a full match with a wicket and a wide, chase and win, standings, stats, player profile, undo and re-score, backup download, 390 px layouts with no horizontal overflow, no console errors.
+- Export, fresh database, migrate, import round trip gives identical row counts (the local to cloud path).
+
+**Known gaps / next**
+- Cloud deployment (Phase 6) needs a cloud Postgres connection string.
+- No authentication (single user by design): anyone who can reach the deployed URL can edit. Add a simple password gate before sharing a public URL.
+- CSV export, worm/Manhattan charts, super over scoring (tie-break winner is recorded manually), DLS.

@@ -14,13 +14,16 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+// Every page reads live data from Postgres.
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: {
     default: "Crease: Cricket Tournament Manager",
     template: "%s · Crease",
   },
   description:
-    "Register teams, draw fixtures, score matches ball by ball and track player stats. Offline, no sign-up, your data stays on your device.",
+    "Register teams, draw fixtures, score matches ball by ball and track player stats.",
   applicationName: "Crease",
 };
 

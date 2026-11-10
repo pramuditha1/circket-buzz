@@ -3,27 +3,27 @@
 import { Crown, Plus, Shield, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
-import { toast } from "sonner";
+import { useMemo, useState } from "react";
+import { ClassificationPill } from "@/components/pickers";
 import { TeamBadge } from "@/components/team-badge";
 import { Button } from "@/components/ui/button";
-import { EmptyState, PageHeader, Skeleton } from "@/components/ui/misc";
-import { usePlayers, useTeams } from "@/data/hooks";
-import { createTeam } from "@/data/repositories/teams";
-import type { Player, Team } from "@/domain/types";
+import { EmptyState, PageHeader } from "@/components/ui/misc";
+import { classificationKey, classificationLabel, groupByClassification } from "@/domain/classification";
+import { FilterChip } from "@/features/players/players-view";
 import { TeamDesignModal, type TeamDesign } from "@/features/teams/team-design-modal";
+import { call } from "@/lib/act";
 import { TEAM_COLOURS, teamColour } from "@/lib/palette";
 import { TEAM_ICON_KEYS } from "@/lib/team-icon-keys";
 import { plural } from "@/lib/utils";
+import { createTeamAction } from "@/server/actions";
+import type { TeamWithSquad } from "@/server/services/teams";
 
-export function TeamsView() {
-  const teams = useTeams();
-  const players = usePlayers(true);
+export function TeamsView({ teams, captainNames }: { teams: TeamWithSquad[]; captainNames: Record<string, string> }) {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
   const [open, setOpen] = useState(false);
-  // `?new=1` (from the home page) opens the new-team sheet straight away.
+  const [filter, setFilter] = useState<string>("all");
   const creating = open || params.get("new") === "1";
 
   function setCreating(o: boolean) {
@@ -31,32 +31,29 @@ export function TeamsView() {
     if (!o && params.get("new")) router.replace(pathname);
   }
 
-  const n = teams?.length ?? 0;
+  const buckets = useMemo(() => groupByClassification(teams), [teams]);
+  const visible = filter === "all" ? teams : teams.filter((t) => classificationKey(t.category, t.ageGroup) === filter);
+  const n = teams.length;
   const initial: TeamDesign = {
     name: "",
     shortName: "",
     colour: TEAM_COLOURS[n % TEAM_COLOURS.length].key,
     icon: TEAM_ICON_KEYS[n % TEAM_ICON_KEYS.length],
+    category: "open",
+    ageGroup: "open",
   };
 
   async function create(d: TeamDesign) {
-    try {
-      const team = await createTeam(d);
-      toast.success(`${team.name} created`, { description: "Now add some players to the squad." });
-      router.push(`/teams/edit?id=${team.id}`);
-    } catch (e) {
-      toast.error((e as Error).message);
-    }
+    const t = await call(createTeamAction(d), { success: (x) => `${x.name} created`, description: "Now add players to the squad." });
+    if (t) router.push(`/teams/${t.id}`);
   }
-
-  const playerById = new Map((players ?? []).map((p) => [p.id, p]));
 
   return (
     <>
       <PageHeader
         icon={<Shield />}
         title="Teams"
-        subtitle={teams ? plural(teams.length, "team") : "Loading…"}
+        subtitle={plural(teams.length, "team")}
         actions={
           <Button onClick={() => setCreating(true)}>
             <Plus className="size-5" /> New team
@@ -64,17 +61,24 @@ export function TeamsView() {
         }
       />
 
-      {!teams ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: 3 }, (_, i) => (
-            <Skeleton key={i} className="h-40" />
+      {buckets.length > 1 && (
+        <div className="-mx-4 mb-5 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0" role="group" aria-label="Filter by classification">
+          <FilterChip active={filter === "all"} onClick={() => setFilter("all")}>
+            All
+          </FilterChip>
+          {buckets.map((b) => (
+            <FilterChip key={b.key} active={filter === b.key} onClick={() => setFilter(b.key)}>
+              {classificationLabel(b.category, b.ageGroup)} ({b.teamIds.length})
+            </FilterChip>
           ))}
         </div>
-      ) : teams.length === 0 ? (
+      )}
+
+      {teams.length === 0 ? (
         <EmptyState
           icon={<Shield />}
           title="No teams yet"
-          description="Create a team in seconds: give it a name, then pick a colour and a badge."
+          description="Create a team in seconds: name it, choose the age group and category, then pick a colour and badge."
           action={
             <Button size="lg" onClick={() => setCreating(true)}>
               <Plus className="size-5" /> Create your first team
@@ -83,9 +87,37 @@ export function TeamsView() {
         />
       ) : (
         <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {teams.map((t) => (
-            <TeamCard key={t.id} team={t} captain={t.captainId ? playerById.get(t.captainId) : undefined} />
-          ))}
+          {visible.map((team) => {
+            const c = teamColour(team.colour);
+            return (
+              <li key={team.id}>
+                <Link
+                  href={`/teams/${team.id}`}
+                  className="group block overflow-hidden rounded-3xl border border-border bg-surface shadow-card transition hover:-translate-y-0.5"
+                >
+                  <div className="h-16" style={{ background: `linear-gradient(120deg, ${c.bg}, ${c.bg}99)` }} />
+                  <div className="-mt-10 px-5 pb-5">
+                    <TeamBadge colour={team.colour} icon={team.icon} size="lg" className="ring-4 ring-surface" />
+                    <div className="mt-3 flex items-baseline justify-between gap-2">
+                      <h2 className="truncate text-lg font-bold group-hover:underline">{team.name}</h2>
+                      <span className="font-mono text-sm font-semibold tracking-widest text-muted-foreground">{team.shortName}</span>
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-muted-foreground">
+                      <ClassificationPill category={team.category} ageGroupKey={team.ageGroup} />
+                      <span className="inline-flex items-center gap-1.5">
+                        <Users className="size-4" /> {plural(team.playerIds.length, "player")}
+                      </span>
+                      {team.captainId && captainNames[team.captainId] && (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Crown className="size-4 text-amber-500" /> {captainNames[team.captainId]}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </Link>
+              </li>
+            );
+          })}
           <li>
             <button
               type="button"
@@ -101,36 +133,5 @@ export function TeamsView() {
 
       <TeamDesignModal open={creating} onOpenChange={setCreating} initial={initial} mode="create" onSave={create} />
     </>
-  );
-}
-
-function TeamCard({ team, captain }: { team: Team; captain?: Player }) {
-  const c = teamColour(team.colour);
-  return (
-    <li>
-      <Link
-        href={`/teams/edit?id=${team.id}`}
-        className="group block overflow-hidden rounded-3xl border border-border bg-surface shadow-card transition hover:-translate-y-0.5"
-      >
-        <div className="h-16" style={{ background: `linear-gradient(120deg, ${c.bg}, ${c.bg}99)` }} />
-        <div className="-mt-10 px-5 pb-5">
-          <TeamBadge colour={team.colour} icon={team.icon} size="lg" className="ring-4 ring-surface" />
-          <div className="mt-3 flex items-baseline justify-between gap-2">
-            <h2 className="truncate text-lg font-bold group-hover:underline">{team.name}</h2>
-            <span className="font-mono text-sm font-semibold tracking-widest text-muted-foreground">{team.shortName}</span>
-          </div>
-          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <Users className="size-4" /> {plural(team.playerIds.length, "player")}
-            </span>
-            {captain && (
-              <span className="inline-flex items-center gap-1.5">
-                <Crown className="size-4 text-amber-500" /> {captain.name}
-              </span>
-            )}
-          </div>
-        </div>
-      </Link>
-    </li>
   );
 }

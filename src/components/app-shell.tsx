@@ -1,12 +1,11 @@
 "use client";
 
-import { ChartColumn, House, Settings, Shield, Trophy, Users, type LucideIcon } from "lucide-react";
+import { ChartColumn, House, Settings, Shield, Swords, Trophy, Users, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { StumpsIcon } from "@/components/cricket-icons";
 import { ThemeSync } from "@/components/theme";
-import { requestPersistentStorage } from "@/lib/browser";
 import { cn } from "@/lib/utils";
 
 interface NavItem {
@@ -19,14 +18,15 @@ interface NavItem {
 const NAV: NavItem[] = [
   { href: "/", label: "Home", Icon: House },
   { href: "/tournaments", label: "Tournaments", short: "Cups", Icon: Trophy },
+  { href: "/matches", label: "Matches", Icon: Swords },
   { href: "/teams", label: "Teams", Icon: Shield },
   { href: "/players", label: "Players", Icon: Users },
   { href: "/stats", label: "Stats", Icon: ChartColumn },
   { href: "/settings", label: "Settings", Icon: Settings },
 ];
 
-/** Mobile bottom bar shows the first five; Settings lives in the mobile header. */
-const MOBILE_TABS = NAV.slice(0, 5);
+/** Mobile bottom bar; Players and Settings live in the mobile header. */
+const MOBILE_TABS = NAV.filter((n) => ["/", "/tournaments", "/matches", "/teams", "/stats"].includes(n.href));
 
 function isActive(pathname: string, href: string) {
   const p = pathname.replace(/\/+$/, "") || "/";
@@ -49,21 +49,8 @@ export function Logo({ compact }: { compact?: boolean }) {
   );
 }
 
-const PERSIST_FLAG = "crease-persist-requested";
-
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-
-  // Ask once for persistent storage so the browser doesn't evict our IndexedDB data.
-  useEffect(() => {
-    try {
-      if (localStorage.getItem(PERSIST_FLAG)) return;
-      localStorage.setItem(PERSIST_FLAG, "1");
-    } catch {
-      return;
-    }
-    void requestPersistentStorage();
-  }, []);
 
   return (
     <div className="min-h-dvh">
@@ -101,14 +88,21 @@ export function AppShell({ children }: { children: ReactNode }) {
             );
           })}
         </nav>
-        <p className="px-3 text-xs text-muted-foreground">
-          Your data stays on this device. Back it up from Settings.
-        </p>
+        <p className="px-3 text-xs text-muted-foreground">Data is saved in your PostgreSQL database.</p>
       </aside>
 
       {/* Mobile header */}
       <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border bg-surface/90 px-4 py-2.5 backdrop-blur md:hidden">
         <Logo />
+        <div className="flex gap-1">
+        <Link
+          href="/players"
+          aria-label="Players"
+          aria-current={isActive(pathname, "/players") ? "page" : undefined}
+          className="grid size-11 place-items-center rounded-xl text-muted-foreground hover:bg-surface-muted aria-[current=page]:bg-primary-soft aria-[current=page]:text-primary-soft-foreground"
+        >
+          <Users className="size-5" />
+        </Link>
         <Link
           href="/settings"
           aria-label="Settings"
@@ -117,6 +111,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         >
           <Settings className="size-5" />
         </Link>
+        </div>
       </header>
 
       <main id="main" className="md:pl-64">

@@ -7,12 +7,25 @@ import { Button } from "@/components/ui/button";
 import { ChoiceTiles, Segmented } from "@/components/ui/choice";
 import { Input, Textarea } from "@/components/ui/misc";
 import { Modal } from "@/components/ui/modal";
-import { parseNameList } from "@/data/repositories/players";
 import type { PlayerRole } from "@/domain/types";
 import { plural } from "@/lib/utils";
 
+/** Split pasted text (one per line, or comma separated) into unique names. */
+export function parseNameList(text: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of text.split(/[\n,;]+/)) {
+    const name = raw.replace(/^\s*(?:\d+[.)]|[-*•])\s*/, "").replace(/\s+/g, " ").trim();
+    if (name && !seen.has(name.toLowerCase())) {
+      seen.add(name.toLowerCase());
+      out.push(name);
+    }
+  }
+  return out;
+}
+
 /**
- * The only typing in the player flow: a name. Press Enter to add, focus stays
+ * The only typing in the player flow: a name. Press Enter to add; focus stays
  * in the box so you can rattle off a whole squad.
  */
 export function QuickAddBar({
@@ -20,20 +33,23 @@ export function QuickAddBar({
   placeholder = "Type a player name and press Enter",
   onPasteList,
 }: {
-  onAdd: (name: string, role: PlayerRole) => Promise<void> | void;
+  onAdd: (name: string, role: PlayerRole) => Promise<boolean | void> | boolean | void;
   placeholder?: string;
   onPasteList?: () => void;
 }) {
   const [name, setName] = useState("");
   const [role, setRole] = useState<PlayerRole>("allrounder");
+  const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const id = useId();
 
   async function submit() {
     const n = name.trim();
-    if (!n) return;
-    await onAdd(n, role);
-    setName("");
+    if (!n || busy) return;
+    setBusy(true);
+    const ok = await onAdd(n, role);
+    setBusy(false);
+    if (ok !== false) setName("");
     inputRef.current?.focus();
   }
 
@@ -62,7 +78,7 @@ export function QuickAddBar({
             className="pl-11"
           />
         </div>
-        <Button type="submit" size="icon" className="size-12" aria-label="Add player" disabled={!name.trim()}>
+        <Button type="submit" size="icon" className="size-12" aria-label="Add player" disabled={!name.trim() || busy}>
           <Plus className="size-6" />
         </Button>
       </div>
@@ -87,18 +103,23 @@ export function BulkAddModal({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSubmit: (names: string[], role: PlayerRole) => Promise<void> | void;
+  onSubmit: (names: string[], role: PlayerRole) => Promise<boolean | void> | boolean | void;
   title?: string;
 }) {
   const [text, setText] = useState("");
   const [role, setRole] = useState<PlayerRole>("allrounder");
+  const [busy, setBusy] = useState(false);
   const names = parseNameList(text);
 
   async function submit() {
     if (names.length === 0) return;
-    await onSubmit(names, role);
-    setText("");
-    onOpenChange(false);
+    setBusy(true);
+    const ok = await onSubmit(names, role);
+    setBusy(false);
+    if (ok !== false) {
+      setText("");
+      onOpenChange(false);
+    }
   }
 
   return (
@@ -112,7 +133,7 @@ export function BulkAddModal({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button onClick={submit} disabled={names.length === 0}>
+          <Button onClick={submit} disabled={names.length === 0 || busy}>
             <UserPlus className="size-5" /> Add {names.length > 0 ? plural(names.length, "player") : "players"}
           </Button>
         </>

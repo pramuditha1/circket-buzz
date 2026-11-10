@@ -2,8 +2,13 @@
 
 | | |
 |---|---|
-| **Date** | 2026-11-10 |
-| **Constraints** | Next.js and free Vercel hosting · **no database server** · IndexedDB plus export · single user |
+| **Date** | 2026-11-10 (v2: revised from browser-only storage to PostgreSQL) |
+| **Constraints** | Next.js · free-tier hosting · single user · local first, then cloud |
+
+> **Revision note.** v1 of this document stored everything in the browser (IndexedDB) with a static export.
+> After the first review the requirement changed: use a **local PostgreSQL through an ORM**, and later migrate
+> the tables and data to a **cloud database**. The architecture below reflects that. The pure domain layer
+> (draw, scoring, stats) did not change, which is why the switch was cheap.
 
 ---
 
@@ -11,24 +16,29 @@
 
 ```mermaid
 flowchart LR
-  subgraph Browser["Browser (phone / tablet / laptop)"]
-    UI["Next.js App Router pages<br/>(client components)"]
-    Hooks["React hooks<br/>useLiveQuery (Dexie)"]
-    Domain["Domain layer (pure TS)<br/>scoring engine · draw · stats · NRR"]
-    Repo["Data layer<br/>repositories · backup · migrations"]
-    IDB[("IndexedDB<br/>'crease' database")]
-    File[["Backup file<br/>.json / .csv"]]
-    UI --> Hooks --> Repo --> IDB
-    UI --> Domain
-    Repo --> Domain
-    Repo <-->|export / import| File
+  subgraph Browser
+    UI["React client components<br/>(tap-first UI, pads, sheets)"]
   end
-  Vercel["Vercel (static hosting, free)<br/>HTML / JS / CSS only"] -->|first load, then cached| UI
+  subgraph Server["Next.js server (App Router)"]
+    Pages["Server Components<br/>(pages read data)"]
+    Actions["Server Actions<br/>(validate with zod, return {ok,error})"]
+    Services["Services<br/>players · teams · tournaments · matches · stats · backup"]
+    Domain["Domain (pure TS)<br/>scoring · draw · stats · classification"]
+    ORM["Drizzle ORM"]
+  end
+  PG[("PostgreSQL<br/>local → cloud")]
+  UI -->|call| Actions --> Services
+  Pages --> Services
+  Services --> Domain
+  Services --> ORM --> PG
+  Actions -. "refresh()" .-> UI
 ```
 
-- **Vercel serves static files only.** There are no API routes, no server functions and no database.
-- After the first load, everything runs in the browser. The app works offline, and the PWA cache (Phase 6) makes this survive restarts.
-- **IndexedDB is the system of record**, and the **backup file is the portability and durability layer.**
+- **Reads** happen in Server Components (`src/app/**/page.tsx`), which call services and pass plain data to client components.
+- **Writes** go through Server Actions (`src/server/actions.ts`). Each validates input with zod, calls a service, and returns `{ ok, data }` or `{ ok: false, error }` so messages survive production error redaction.
+- **Services** hold the business rules and run multi-step changes in **transactions**.
+- **Domain** is pure TypeScript with no framework or database imports, unit-tested in isolation.
+- **The database is the only state.** To move to the cloud, point `DATABASE_URL` elsewhere.
 
 ---
 
@@ -36,207 +46,136 @@ flowchart LR
 
 | Concern | Choice | Why |
 |---|---|---|
-| Framework | **Next.js 16.4 (App Router) + React 19.3 + TypeScript** | Your preference. File-based routing. Free Vercel deploys |
-| Rendering | **Static export** (`output: 'export'`) | No server needed. Hostable anywhere. Offline-friendly |
-| Styling | **Tailwind CSS v4** | Fast, consistent design tokens. Dark mode |
-| UI primitives | **Radix UI** (`radix-ui`) wrapped in our own Tailwind components (shadcn-style) | Accessible: keyboard, focus, ARIA. Headless, so we own the look |
-| Icons | **lucide-react** + custom cricket SVGs (bat, ball, stumps, gloves) | Consistent stroke icons. Cricket-specific meaning |
-| Local DB | **Dexie 4** over IndexedDB + `dexie-react-hooks` | Typed tables, indexes, transactions, schema versioning, and *live queries* so the UI auto-refreshes when data changes |
-| Validation | **zod** | Validates imported backup files |
-| Toasts | **sonner** | Lightweight, accessible notifications ("Saved", "Undo") |
-| Charts (Phase 5) | **Recharts** | Worm and Manhattan charts |
-| Tests | **Vitest** (+ `fake-indexeddb`) | Fast unit tests for the domain and data layers |
+| Framework | Next.js 16.4 (App Router), React 19.3, TypeScript | Preferred stack; deploys to Vercel as serverless functions |
+| Database | **PostgreSQL** (local Homebrew 16 → Neon / Supabase / Vercel Postgres) | Requested. Same engine locally and in the cloud means no behaviour surprises |
+| ORM | **Drizzle ORM** + `drizzle-kit` + `pg` | SQL-first migrations that are plain `.sql` files, fully typed queries, light on serverless cold starts |
+| Validation | zod | Input checks in Server Actions and backup import |
+| Styling / UI | Tailwind v4, Radix primitives, lucide icons, custom cricket icons | Accessible, tap-first, light/dark |
+| Tests | Vitest (unit) and Vitest + a real `crease_test` Postgres (integration) | Rules are tested against the real database, not mocks |
 
-### 2.1 Why not localStorage, SQLite-WASM, or a hosted DB?
-| Option | Verdict |
-|---|---|
-| `localStorage` | ❌ About 5 MB cap, synchronous, strings only. A season of ball-by-ball data outgrows it |
-| Raw IndexedDB API | ❌ Verbose, callback-heavy, and no reactive queries |
-| **Dexie (IndexedDB)** | ✅ Mature, small (~30 KB gz), live queries, versioned migrations |
-| SQLite WASM + OPFS | ◐ Powerful SQL, but heavier and with Safari quirks. Overkill for this volume |
-| RxDB / PouchDB | ◐ Built for sync, which is not needed for single-user |
-| Supabase / Firebase | ❌ Explicitly not wanted (no DB server). Adds accounts and network dependence |
-
-**Data volume estimate:** one T20 match is about 260 balls × ~250 bytes ≈ 65 KB. A 50-match season is about 3–4 MB. This is trivial for IndexedDB.
+### Why Drizzle rather than Prisma
+Prisma 7 is a good ORM but needs a generated client and, for serverless, a driver adapter. Drizzle keeps the
+schema in one TypeScript file, generates readable SQL migrations, and its `pg` pool works unchanged on Neon and
+Supabase. Both would work; Drizzle is the lighter path for a project meant to move between databases.
 
 ---
 
-## 3. Layered Code Structure
+## 3. Code Structure
 
 ```
 src/
-├── app/                      # Routes only: thin pages composing feature components
-│   ├── layout.tsx            # App shell (nav rail / bottom tabs), theme, toaster
-│   ├── page.tsx              # Home dashboard
-│   ├── players/              # Player pool
-│   ├── teams/                # Teams grid + /teams/edit?id=
-│   ├── tournaments/          # List, /new wizard, /view?id=
-│   ├── match/                # /match?id=  toss → XI → live scoring → scorecard
-│   ├── stats/                # Global leaderboards
-│   └── settings/             # Backup / restore / theme / reset
-├── components/
-│   ├── ui/                   # Primitives: Button, Dialog, Sheet, Tabs, Stepper, Toggle…
-│   └── …                     # Shared widgets: TeamBadge, PlayerAvatar, ColorSwatchPicker,
-│                             #   IconPicker, RolePicker, EmptyState, AppShell
-├── features/                 # Feature-specific components and hooks
-│   ├── players/  teams/  tournaments/  scoring/  stats/  backup/
-├── domain/                   # PURE TypeScript: no React, no Dexie, 100% unit-testable
-│   ├── types.ts              # Entity types (Player, Team, Tournament, Match, Innings, Ball)
-│   ├── scoring/              # Ball rules, innings derivation, result calculation
-│   ├── draw/                 # Round robin, knockout, groups
-│   └── stats/                # Batting / bowling / fielding aggregates, NRR, points table
-├── data/
-│   ├── db.ts                 # Dexie schema + versions/migrations
-│   ├── repositories/         # CRUD functions per entity (the only code that writes)
-│   └── backup.ts             # Export / import (JSON), CSV builders
-└── lib/                      # Small helpers: cn(), ids, formatting
+├── app/                     # Routes: thin server pages + one API route (/api/backup)
+│   ├── tournaments/ matches/ teams/ players/ stats/ settings/
+├── components/              # Shared UI: ui/ primitives, pickers, badges, cards, app shell
+├── features/                # Client UI per feature (wizard, live scoring, scorecard, leaderboards…)
+├── server/
+│   ├── actions.ts           # "use server": the only write entry point
+│   └── services/            # Business logic + DB access (players, teams, tournaments, matches, stats, backup…)
+├── db/
+│   ├── schema.ts            # Drizzle tables (single source of truth)
+│   └── index.ts             # pg Pool + drizzle instance
+├── domain/                  # PURE: types, classification, draw, scoring, stats (+ tests)
+└── lib/                     # palette, icons keys, utils, client action helper
+drizzle/                     # generated SQL migrations (run unchanged on any Postgres)
+scripts/                     # db:seed, db:export, db:import
 ```
-
-**Rules:**
-1. **The UI never does cricket math.** It calls `domain/*` functions.
-2. **Only `data/repositories` write to the DB.** Pages read via `useLiveQuery`.
-3. **`domain/` has no dependencies on the browser.** Every rule is covered by Vitest tests.
 
 ---
 
-## 4. Data Model
-
-All IDs are **UUIDs** (`crypto.randomUUID()`), so importing or merging a backup from another device never collides. Every record has `createdAt` and `updatedAt` (ISO strings), which are used for merge conflicts.
+## 4. Data Model (PostgreSQL)
 
 ```mermaid
 erDiagram
-  PLAYER ||--o{ TEAM_SQUAD : "is in"
-  TEAM ||--o{ TEAM_SQUAD : "has"
-  TOURNAMENT ||--o{ MATCH : "schedules"
-  TOURNAMENT }o--o{ TEAM : "includes (teamIds)"
-  MATCH ||--|{ INNINGS : "has 1–2 (+super over)"
-  INNINGS ||--o{ BALL : "is made of"
-  BALL }o--|| PLAYER : "striker / bowler / fielder"
+  players ||--o{ team_players : "in squad"
+  teams ||--o{ team_players : "has"
+  tournaments ||--o{ divisions : "has"
+  divisions ||--o{ division_teams : "includes"
+  teams ||--o{ division_teams : "plays in"
+  divisions ||--o{ matches : "fixtures"
+  matches ||--|{ innings : "1-2"
+  innings ||--o{ balls : "deliveries"
 ```
 
-| Table (Dexie) | Key fields | Indexes |
-|---|---|---|
-| `players` | id, name, role (`batter`/`bowler`/`allrounder`/`keeper`), battingHand, bowlingStyle, jerseyNo, colour, archived | `id, name, archived` |
-| `teams` | id, name, shortName, colour, icon, playerIds[], captainId, keeperId, archived | `id, name, archived` |
-| `tournaments` | id, name, format (`league`/`knockout`/`groups`), rules (overs, playersPerSide, maxOversPerBowler, points, wideRuns, noBallRuns, freeHit, lastManStands), teamIds[], groups, status | `id, status, createdAt` |
-| `matches` | id, tournamentId?, stage (`group`/`league`/`qf`/`sf`/`final`), round, order, teamAId, teamBId, toss, playingXI{teamId: playerIds[]}, status (`scheduled`/`live`/`completed`/`abandoned`), result, rulesSnapshot | `id, tournamentId, status, [tournamentId+round]` |
-| `innings` | id, matchId, number, battingTeamId, bowlingTeamId, target?, status, **crease state** (strikerId, nonStrikerId, bowlerId) | `id, matchId, [matchId+number]` |
-| `balls` | id, matchId, inningsId, seq, strikerId, nonStrikerId, bowlerId, batRuns, extras{wides, noBalls, byes, legByes, penalty}, wicket{kind, playerOutId, fielderId}?, freeHit | `id, matchId, inningsId, [inningsId+seq]` |
-| `meta` | key, value | `key` (settings, lastBackupAt, counters) |
-
-**Design decisions:**
-- **Global player pool and global teams.** Teams and players are reused across tournaments, so *overall* stats aggregate naturally by `playerId`.
-- **The match stores its own playing XI and a `rulesSnapshot`.** Editing a squad or a tournament's rules later never rewrites history.
-- **Knockout progression:** a match can hold `teamAFrom` / `teamBFrom` references (for example, "winner of match X"), which are filled when results arrive.
-
----
-
-## 5. Scoring Engine (Event-Sourced)
-
-The core decision: **store every delivery as an immutable `Ball` event. Never store totals.** Every number on screen is derived.
-
-```
-Ball events ──► deriveInnings(balls, rules) ──► { total, wickets, overs, batting card,
-                                                   bowling card, extras, FoW, partnerships,
-                                                   this over, CRR, RRR, isComplete }
-Innings × 2 ──► deriveResult(...)          ──► { winner, margin, type }
-All matches ──► aggregateStats(...)        ──► leaderboards, profiles, points table, NRR
-```
-
-**Why event-sourcing?**
-- **Undo is trivial and exact.** Delete the last ball and restore the crease state stored on it.
-- **Stats can't drift.** Scorecards, leaderboards and NRR are all computed from the same events.
-- **Corrections are possible.** Editing a past ball (for example, a mistaken dismissal type) re-derives everything.
-- **Testable.** Feed an array of balls in, assert the scorecard out.
-
-**Scoring flow (one tap):**
-1. The UI builds a `BallInput` (for example, `{batRuns: 4}` or `{extras: {wides: 1}}`).
-2. `domain/scoring.applyBall(state, input)` validates it and returns the new `Ball` plus the **next crease state**: strike rotation on odd runs, end-of-over swap, and flags such as `needsNewBatter`, `needsNewBowler`, and `inningsComplete`.
-3. The repository writes the ball and the updated innings crease state in **one Dexie transaction**.
-4. `useLiveQuery` re-renders the pad and scorecard.
-
-**Performance:** deriving an innings of 300 balls is a single linear pass (under 1 ms). Season-wide stats over about 15k balls take tens of ms. They are memoised per match and invalidated when that match's balls change.
-
----
-
-## 6. Data Durability and Portability (No Database Server)
-
-| Layer | Mechanism |
+| Table | Highlights |
 |---|---|
-| **Primary store** | IndexedDB (`crease` DB) via Dexie. Writes are transactional |
-| **Eviction protection** | Call `navigator.storage.persist()` on first run. Show the persistence status in Settings. Recommend "Install app / Add to Home Screen" (installed PWAs are exempt from Safari's 7-day eviction) |
-| **Backup (full)** | One tap downloads `crease-backup-YYYY-MM-DD.json` (see format below) |
-| **Restore** | Pick a file. It is validated (zod) and migrated to the current schema, and the user sees a preview (counts). Then **Replace all** (clear and load in one transaction) or **Merge** (upsert by id, newer `updatedAt` wins) |
-| **Reminders** | A banner appears when more than 7 days have passed or 3 or more matches were completed since the last backup |
-| **CSV export** | Scorecards, points table and leaderboards for sharing in Excel or Sheets |
-| **Future (optional)** | File System Access API auto-save to a chosen file (Chromium). Optional cloud-drive sync |
+| `players` | `gender`, `date_of_birth` (for eligibility), role, batting hand, bowling style, `archived` |
+| `teams` | **`category`** (`male`/`female`/`open`) and **`age_group`** (`u11`…`u19`, `open`, `o40`), colour, icon, captain, keeper |
+| `team_players` | Squad membership with order (a player may be in several teams) |
+| `tournaments` | Default rules and points as JSON, `age_cutoff_date` |
+| `divisions` | One competition per classification, e.g. "U15 Girls", with its own format (league / knockout / groups), group settings and status |
+| `division_teams` | Teams in a division, seed, group name |
+| `matches` | Stage, round, teams or the *source* of each slot ("winner of semi-final 1"), rules snapshot, toss, playing XI, status, result |
+| `innings` | Target, status, crease state (striker, non-striker, bowler) |
+| `balls` | **One row per delivery**: bat runs, each extra type, wicket kind, who was out, fielder, free-hit flag. Unique on `(innings_id, seq)` |
+| `app_meta` | Key/value settings |
 
-**Backup file format** (versioned and self-describing):
-```json
-{
-  "app": "crease",
-  "schemaVersion": 1,
-  "exportedAt": "2026-11-10T10:00:00.000Z",
-  "counts": { "players": 88, "teams": 8, "tournaments": 1, "matches": 28, "innings": 56, "balls": 6720 },
-  "data": { "players": [], "teams": [], "tournaments": [], "matches": [], "innings": [], "balls": [], "meta": [] }
-}
+Design decisions:
+- **Event-sourced scoring.** Totals are never stored; scorecards, tables, NRR and leaderboards are derived from `balls`. Undo deletes the last row and restores the crease.
+- **Divisions come from classification.** Teams with the same age group and category are drawn together, so a girls U15 team is never drawn against boys or adults.
+- **Archive instead of delete** for players and teams that appear in matches, so historical stats stay correct.
+- **UUID primary keys** (`gen_random_uuid()`), so rows can be exported and imported between databases without id clashes.
+- **Rules snapshot on each match**, so editing a tournament later never rewrites history.
+
+---
+
+## 5. Key Flows
+
+**Scoring a ball** (`recordBall`, one transaction): lock the match row → load innings and balls → validate (impossible combinations, free-hit and wide dismissal rules, bowler set) → insert the ball → derive the new innings state → update the crease (strike rotation, dismissed batter's end left empty, over change clears the bowler) → close the innings and, if it was the second, compute the result, update the match and **fill knockout slots** (`progressDivision`).
+
+**Draw** (`drawDivision`, one transaction): lock the division → refuse if any match has started → shuffle (random) or keep seeding order → generate fixtures with the pure draw engine → replace the division's matches → record groups and seeds.
+
+**Knockout progression:** each knockout fixture stores where its teams come from. When a match completes (or group tables finish) the next slots are filled. Undoing the deciding ball reopens the match and clears the slots it had filled.
+
+---
+
+## 6. Local Development and Moving to the Cloud
+
+```bash
+# one-off
+createdb crease && createdb crease_test        # local databases
+cp .env.example .env.local                     # DATABASE_URL, TEST_DATABASE_URL
+npm run db:migrate                             # create tables
+npm run db:seed                                # optional demo data (empty DB only)
+npm run dev                                    # http://localhost:3000
 ```
-- `schemaVersion` matches the Dexie version. Importing an older file runs the same upgrade functions as the DB migrations.
-- The full JSON is human-readable and diff-able, so the user can keep it in Google Drive or OneDrive manually.
 
----
-
-## 7. Routing (Static-Export Friendly)
-
-Static export can't render dynamic segments like `/teams/[id]` for IDs that exist only in the browser. **Entity pages therefore use query parameters**, and each page that reads them is wrapped in `<Suspense>` as Next requires.
-
-| Route | Purpose |
+| Command | Purpose |
 |---|---|
-| `/` | Dashboard: resume live match, quick actions, recent results, top performers |
-| `/players` | Player pool grid, quick add, bulk paste |
-| `/players/profile?id=` | Player career stats |
-| `/teams` | Team badges grid |
-| `/teams/edit?id=` | Team designer + squad builder |
-| `/tournaments` | Tournament cards |
-| `/tournaments/new` | 4-step wizard |
-| `/tournaments/view?id=` | Tabs: Fixtures · Table · Stats · Teams |
-| `/match?id=` | State machine: toss → XI → openers → **live pad** → innings break → result/scorecard |
-| `/stats` | Global leaderboards |
-| `/settings` | Backup / restore, storage status, theme, reset |
+| `npm run db:generate` | After editing `src/db/schema.ts`, write a new SQL migration |
+| `npm run db:migrate` | Apply migrations to `DATABASE_URL` |
+| `npm run db:studio` | Browse the data in Drizzle Studio |
+| `npm run db:export [-- file]` | Dump everything to one JSON file |
+| `npm run db:import -- file [--merge]` | Load a JSON file (default replaces all) |
+| `npm test` | Domain unit tests + integration tests against `crease_test` |
 
-Navigation: a bottom tab bar on phones (Home, Tournaments, Teams, Stats, More) and a side rail on tablet and desktop.
+**Migrating to a cloud database** (Neon, Supabase, Vercel Postgres, …):
+1. Create the cloud database and copy its connection string (include `?sslmode=require`).
+2. `DATABASE_URL=<cloud> npm run db:migrate` creates the identical tables.
+3. Move the data: `npm run db:export` against local, then `DATABASE_URL=<cloud> npm run db:import -- file.json`
+   (or use Settings → Download backup, then Restore on the cloud-connected app).
+4. Set `DATABASE_URL` in the Vercel project settings and deploy.
+
+The migration path (export → fresh database → migrate → import → identical row counts) is verified.
+
+**Serverless note.** Each function instance keeps a small pool (`DATABASE_POOL_MAX`, default 5). On Neon/Supabase use the pooled connection string to avoid exhausting connections.
 
 ---
 
-## 8. Architecture Decision Records (Summary)
+## 7. Backup and Restore
+
+One JSON file (`schemaVersion: 2`) holds all tables. Restore validates the file first, then either **replaces** everything or **merges** (new rows added; where a row exists, the newer `updated_at` wins). Files from the earlier browser-only build (`schemaVersion: 1`) are converted on import. Export reads inside a single repeatable-read transaction so the file is consistent.
+
+---
+
+## 8. Architecture Decision Records
 
 | # | Decision | Alternatives | Rationale |
 |---|---|---|---|
-| ADR-1 | Static-export SPA on Vercel | SSR on Vercel functions | No server state exists, so static is free, faster, and offline-capable |
-| ADR-2 | IndexedDB via Dexie | localStorage, SQLite-WASM, hosted DB | Capacity, transactions, live queries, migrations. No server |
-| ADR-3 | Event-sourced balls | Stored running totals | Exact undo, no drift, testable, editable history |
-| ADR-4 | Query-param entity routes | `[id]` dynamic routes | Required by static export |
-| ADR-5 | Global player/team pool | Per-tournament copies | Cross-tournament overall stats |
-| ADR-6 | UUID IDs + `updatedAt` | Auto-increment | Safe merge of backups across devices |
-| ADR-7 | Radix primitives + Tailwind | MUI / Chakra | Accessible yet lightweight. Full control of the look |
-| ADR-8 | Pure domain layer | Logic in components | Correctness of cricket rules via unit tests |
-
----
-
-## 9. Deployment
-
-1. Push the repo to GitHub, then import it in Vercel (framework: Next.js; it detects `output: 'export'`).
-2. No environment variables and no secrets.
-3. Every push creates a preview URL, and `main` deploys to the production URL.
-4. The `out/` folder can also be hosted on Netlify, GitHub Pages, Cloudflare Pages, or opened from a local web server.
-
----
-
-## 10. Testing Strategy
-
-| Layer | Tooling | What |
-|---|---|---|
-| Domain | Vitest | Extras arithmetic, strike rotation, over completion, all-out rules, results, NRR, draws (byes, balance), stats definitions |
-| Data | Vitest + fake-indexeddb | Repositories, backup round-trip (export → import → identical), merge rules, migrations |
-| UI | Manual + (later) Playwright smoke | Golden journeys J1–J5 from the product analysis |
-| Build | `next build` | Static export succeeds. Lint and types are clean |
+| ADR-1 | Next.js server mode, Server Components + Server Actions | Static export + client DB | A real database needs a server; actions keep writes validated and transactional |
+| ADR-2 | PostgreSQL local → cloud | IndexedDB, SQLite | Requested; identical engine locally and in the cloud |
+| ADR-3 | Drizzle ORM with SQL migrations | Prisma | Plain SQL migrations, one schema file, lighter in serverless |
+| ADR-4 | Event-sourced `balls` | Stored totals | Exact undo, no drift, all stats derivable |
+| ADR-5 | Divisions by classification | One bracket for all | Girls / age-group teams must not be drawn against others |
+| ADR-6 | Domain layer is pure | Logic in services/UI | Cricket rules are unit-tested without a database |
+| ADR-7 | Integration tests on a real Postgres | Mocking the ORM | Transactions, locks and constraints are what matter |
+| ADR-8 | Actions return `{ok,error}` | Throwing | Friendly messages survive production error redaction |

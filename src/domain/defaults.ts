@@ -45,3 +45,10 @@ export function initials(name: string): string {
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
   return (words[0][0] + words[words.length - 1][0]).toUpperCase();
 }
+
+const ROLE_CYCLE = ["batter", "bowler", "allrounder", "keeper"] as const;
+
+/** Tap-to-cycle order for player roles. */
+export function nextRole(role: (typeof ROLE_CYCLE)[number]): (typeof ROLE_CYCLE)[number] {
+  return ROLE_CYCLE[(ROLE_CYCLE.indexOf(role) + 1) % ROLE_CYCLE.length];
+}

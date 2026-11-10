@@ -7,6 +7,12 @@
 | **Owner** | Pramuditha Jayasinghe |
 | **Working name** | **Crease** (repo: `cricket-tournament-manager`) |
 
+> **Revision (2026-11-10).** Two requirements changed after the first review: (1) data is kept in a **local
+> PostgreSQL via an ORM**, to be migrated to a cloud database later (see `03-ARCHITECTURE.md`), instead of
+> browser storage; (2) teams are registered with a **classification** (age group and category such as Girls),
+> and the draw is built from it (section 7.9). Statements below about "no backend", IndexedDB and offline use
+> describe the earlier approach and are superseded by those two points.
+
 ---
 
 ## 1. Executive Summary
@@ -187,6 +193,21 @@ These are the rules the scoring engine must apply. They are configurable per tou
 - **Round robin**: everyone plays everyone once (or twice). The circle method gives balanced rounds. With an odd number of teams, a team gets a **bye** each round.
 - **Knockout**: the bracket size is the next power of 2. Byes go to the top seeds, or are random if unseeded. Winners advance automatically.
 - **Groups → Knockout**: teams are split into N groups (snake seeding or random). The top K per group qualify, and the cross-over is A1 v B2, B1 v A2.
+
+### 7.9 Team classification and eligibility
+- Every team has an **age group** (Under 11, 13, 15, 17, 19, Open, Over 40) and a **category**
+  (Boys / Girls / Mixed for youth, Men / Women / Open for adults).
+- **A division is one classification** ("U15 Girls", "Open Women", …). Choosing teams for a tournament splits
+  them into divisions automatically; each division has its own format, draw, table and leaderboards. A girls'
+  team is never drawn against boys or adults.
+- **Age rule:** "Under N" means *younger than N* on the tournament's **age cut-off date** (defaults to the start
+  date). Over 40 means at least 40.
+- **Eligibility checks** (shown as warnings on the team page and the tournament):
+  - Girls/Women team and a player recorded as male → *not eligible* (error).
+  - Boys/Men team with a female player → warning only (girls may play up).
+  - Over the age limit, or under the minimum → *not eligible* (error).
+  - Missing gender or date of birth where it matters → warning ("missing age/gender").
+- Players added directly into a Girls/Women team default to female; Boys/Men to male.
 
 ### 7.8 Statistics definitions
 | Stat | Definition |

@@ -2,10 +2,12 @@
 
 # Crease: project notes
 
-- Static-export SPA (`output: 'export'`). No server features: no server actions, route handlers, cookies, or `[id]` dynamic routes. Entity pages use `?id=` query params inside `<Suspense>`.
-- Data lives in IndexedDB via Dexie (`src/data/db.ts`). Only `src/data/repositories/*` write to the DB. Pages read via `useLiveQuery`.
-- `src/domain/` is pure TypeScript (no React/Dexie). All cricket math lives there and is unit-tested with Vitest.
-- Scoring is event-sourced: `balls` are immutable events and every total is derived.
-- UX rule: tap, don't type. Prefer pickers, swatches, steppers and toggles over form fields. Use touch targets of at least 48 px and an icon plus a text label for every state.
-- Docs: `docs/01..04`. Update `docs/04-DEVELOPMENT-PLAN.md` status at the end of each phase.
-- Commands: `npm run dev`, `npm test`, `npm run lint`, `npm run build`.
+- Next.js server app (no static export). Pages are Server Components that call `src/server/services/*`; writes go through Server Actions in `src/server/actions.ts` (zod-validated, return `{ok,error}`). Every page is dynamic because it reads PostgreSQL.
+- Database: PostgreSQL via Drizzle (`src/db/schema.ts`). Change schema → `npm run db:generate` → `npm run db:migrate`. Config in `.env.local` (`DATABASE_URL`, `TEST_DATABASE_URL`). Never commit `.env.local`.
+- `src/domain/` is pure TypeScript (no React, no DB): draw, scoring, stats, classification. All cricket rules live there and are unit-tested.
+- Scoring is event-sourced: `balls` rows are the truth; totals, tables and leaderboards are derived.
+- Teams have `category` + `ageGroup`; divisions are one classification each, and the draw is per division.
+- Tests: `npm test`. Integration tests use `TEST_DATABASE_URL` (the helper refuses non-"test" database names) and are wiped between tests.
+- UX rule: tap, don't type. Pickers, swatches, steppers and toggles over form fields; 48px+ targets; icon plus text for every state.
+- Client code must not import server code at runtime (only `import type` from `@/server/...`).
+- Docs live in `docs/01..04`; update the plan's status at the end of each phase.

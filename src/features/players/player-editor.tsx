@@ -1,72 +1,72 @@
 "use client";
 
-import { Archive, ArchiveRestore, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Cake, ChartColumn, Trash2 } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
+import { GenderPicker, RolePicker } from "@/components/pickers";
 import { PlayerAvatar } from "@/components/player-avatar";
-import { RolePicker } from "@/components/pickers";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/choice";
 import { FieldLabel, Input } from "@/components/ui/misc";
 import { Confirm, Modal } from "@/components/ui/modal";
-import { removePlayer, updatePlayer } from "@/data/repositories/players";
-import type { BattingHand, BowlingStyle, Player } from "@/domain/types";
+import type { PlayerRow } from "@/db/schema";
+import { ageOn, todayIso } from "@/domain/classification";
+import type { BattingHand, BowlingStyle } from "@/domain/types";
+import { call, settle } from "@/lib/act";
+import { removePlayerAction, updatePlayerAction } from "@/server/actions";
 
-/** Edit a player. Every tap saves immediately: there is no Save button to forget. */
+/** Edit a player. Every tap saves immediately: there's no Save button to forget. */
 export function PlayerEditorModal({
   player,
   onOpenChange,
 }: {
-  player: Player | null;
+  player: PlayerRow | null;
   onOpenChange: (open: boolean) => void;
 }) {
   return (
-    <Modal
-      open={!!player}
-      onOpenChange={onOpenChange}
-      title="Edit player"
-      description="Changes save as you tap."
-    >
+    <Modal open={!!player} onOpenChange={onOpenChange} title="Edit player" description="Changes save as you tap.">
       {player && <EditorBody key={player.id} player={player} onClose={() => onOpenChange(false)} />}
     </Modal>
   );
 }
 
-function EditorBody({ player, onClose }: { player: Player; onClose: () => void }) {
+function EditorBody({ player, onClose }: { player: PlayerRow; onClose: () => void }) {
   const [name, setName] = useState(player.name);
   const [jersey, setJersey] = useState(player.jerseyNo?.toString() ?? "");
+  const [dob, setDob] = useState(player.dateOfBirth ?? "");
   const [confirmRemove, setConfirmRemove] = useState(false);
 
-  const save = (patch: Parameters<typeof updatePlayer>[1]) =>
-    updatePlayer(player.id, patch).catch((e: Error) => toast.error(e.message));
+  const save = (patch: Parameters<typeof updatePlayerAction>[1]) => settle(updatePlayerAction(player.id, patch));
 
   function commitName() {
     const n = name.trim();
-    if (!n) {
-      setName(player.name);
-      return;
-    }
+    if (!n) return setName(player.name);
     if (n !== player.name) void save({ name: n });
   }
 
   function commitJersey() {
     const v = jersey.trim();
-    const num = v === "" ? undefined : Math.max(0, Math.min(999, parseInt(v, 10)));
-    if (v !== "" && Number.isNaN(num)) {
-      setJersey(player.jerseyNo?.toString() ?? "");
-      return;
-    }
+    const num = v === "" ? null : Math.min(999, parseInt(v, 10));
+    if (v !== "" && Number.isNaN(num)) return setJersey(player.jerseyNo?.toString() ?? "");
     if (num !== player.jerseyNo) void save({ jerseyNo: num });
   }
 
+  function commitDob(v: string) {
+    setDob(v);
+    if ((v || null) !== player.dateOfBirth) void save({ dateOfBirth: v || null });
+  }
+
   async function doRemove() {
-    const result = await removePlayer(player.id);
-    toast.success(
-      result === "deleted" ? `${player.name} removed` : `${player.name} archived`,
-      result === "archived" ? { description: "They've played matches, so their stats are kept." } : undefined,
-    );
+    const result = await call(removePlayerAction(player.id));
+    if (!result) return;
+    toast.success(result === "deleted" ? `${player.name} removed` : `${player.name} archived`, {
+      description: result === "archived" ? "They've played matches, so their stats are kept." : undefined,
+    });
     onClose();
   }
+
+  const age = dob ? ageOn(dob, todayIso()) : null;
 
   return (
     <div className="space-y-6 pt-2">
@@ -80,7 +80,7 @@ function EditorBody({ player, onClose }: { player: Player; onClose: () => void }
               value={name}
               onChange={(e) => setName(e.target.value)}
               onBlur={commitName}
-              onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()}
+              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
               autoComplete="off"
             />
           </div>
@@ -90,15 +90,39 @@ function EditorBody({ player, onClose }: { player: Player; onClose: () => void }
               id="player-jersey"
               value={jersey}
               inputMode="numeric"
-              pattern="[0-9]*"
               maxLength={3}
               placeholder="–"
               onChange={(e) => setJersey(e.target.value.replace(/\D/g, ""))}
               onBlur={commitJersey}
-              onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()}
+              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
               className="text-center"
             />
           </div>
+        </div>
+      </div>
+
+      <div className="grid gap-5 sm:grid-cols-2">
+        <div>
+          <p className="mb-2 text-sm font-semibold">Gender</p>
+          <GenderPicker value={player.gender} onChange={(gender) => save({ gender })} />
+        </div>
+        <div>
+          <FieldLabel htmlFor="player-dob">
+            Date of birth {age !== null && <span className="font-normal text-muted-foreground">· age {age}</span>}
+          </FieldLabel>
+          <div className="relative">
+            <Cake className="pointer-events-none absolute top-1/2 left-3.5 size-5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              id="player-dob"
+              type="date"
+              value={dob}
+              max={todayIso()}
+              min="1940-01-01"
+              onChange={(e) => commitDob(e.target.value)}
+              className="pl-11"
+            />
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">Used to check age-group eligibility (U13, U15…).</p>
         </div>
       </div>
 
@@ -136,15 +160,22 @@ function EditorBody({ player, onClose }: { player: Player; onClose: () => void }
       </div>
 
       <div className="flex flex-wrap justify-between gap-2 border-t border-border pt-5">
-        {player.archived ? (
-          <Button variant="soft" onClick={() => save({ archived: false }).then(onClose)}>
-            <ArchiveRestore className="size-5" /> Restore player
+        <div className="flex gap-2">
+          {player.archived ? (
+            <Button variant="soft" onClick={() => save({ archived: false }).then(onClose)}>
+              <ArchiveRestore className="size-5" /> Restore
+            </Button>
+          ) : (
+            <Button variant="danger-soft" onClick={() => setConfirmRemove(true)}>
+              <Trash2 className="size-5" /> Remove
+            </Button>
+          )}
+          <Button variant="outline" asChild>
+            <Link href={`/players/${player.id}`}>
+              <ChartColumn className="size-5" /> Stats
+            </Link>
           </Button>
-        ) : (
-          <Button variant="danger-soft" onClick={() => setConfirmRemove(true)}>
-            <Trash2 className="size-5" /> Remove player
-          </Button>
-        )}
+        </div>
         <Button onClick={onClose}>Done</Button>
       </div>
 

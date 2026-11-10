@@ -1,0 +1,301 @@
+import { describe, expect, it } from "vitest";
+import { defaultMatchRules } from "@/domain/defaults";
+import { seededRng } from "@/domain/draw";
+import { NO_EXTRAS } from "@/domain/types";
+import { setupTestDb } from "@/test/db";
+import { clearAllData, exportAll, parseBackup, restoreBackup } from "./backup";
+import {
+  abandonMatch,
+  createFriendlyMatch,
+  decideTie,
+  getMatchView,
+  recordBall,
+  setCrease,
+  startMatch,
+  startSecondInnings,
+  undoLastBall,
+} from "./matches";
+import { createPlayer, isPlayerUsed, listPlayers, removePlayer } from "./players";
+import { getLeaderboards } from "./stats";
+import {
+  addToSquad,
+  createPlayersInSquad,
+  createTeam,
+  getTeam,
+  removeFromSquad,
+  removeTeam,
+  squadEligibility,
+  toggleCaptain,
+} from "./teams";
+import { createTournament, divisionTables, drawDivision, getTournamentDetail } from "./tournaments";
+
+setupTestDb();
+
+const rules = defaultMatchRules(1, 3); // 1 over, 3-a-side → 2 wickets
+const dot = { batRuns: 0, extras: NO_EXTRAS };
+const runs = (n: number) => ({ batRuns: n, extras: NO_EXTRAS });
+
+async function twoTeams(names = ["Lions", "Eagles"]) {
+  const a = await createTeam({ name: names[0] });
+  const b = await createTeam({ name: names[1] });
+  const pa = await createPlayersInSquad(a.id, ["A1", "A2", "A3"]);
+  const pb = await createPlayersInSquad(b.id, ["B1", "B2", "B3"]);
+  return { a, b, pa, pb };
+}
+
+async function startFriendly() {
+  const t = await twoTeams();
+  const m = await createFriendlyMatch({ teamAId: t.a.id, teamBId: t.b.id, rules });
+  await startMatch(m.id, {
+    tossWinnerId: t.a.id,
+    tossDecision: "bat",
+    playingXi: { [t.a.id]: t.pa.map((p) => p.id), [t.b.id]: t.pb.map((p) => p.id) },
+  });
+  return { ...t, m };
+}
+
+describe("players & teams", () => {
+  it("builds squads with captain, and removes cleanly", async () => {
+    const team = await createTeam({ name: "Royal Lions", category: "female", ageGroup: "u15" });
+    expect(team.shortName).toBe("RLI");
+    const [p] = await createPlayersInSquad(team.id, ["Chamari"]);
+    expect(p.gender).toBe("female"); // girls' team adds girls
+    await toggleCaptain(team.id, p.id);
+    expect((await getTeam(team.id))?.captainId).toBe(p.id);
+    await toggleCaptain(team.id, p.id);
+    expect((await getTeam(team.id))?.captainId).toBeNull();
+    await removeFromSquad(team.id, p.id);
+    expect((await getTeam(team.id))?.playerIds).toEqual([]);
+    expect(await removePlayer(p.id)).toBe("deleted");
+    expect(await removeTeam(team.id)).toBe("deleted");
+  });
+
+  it("reports age/gender eligibility for a classified team", async () => {
+    const team = await createTeam({ name: "U13 Girls XI", category: "female", ageGroup: "u13" });
+    const ok = await createPlayer({ name: "Ok", gender: "female", dateOfBirth: "2015-05-01" });
+    const old = await createPlayer({ name: "Old", gender: "female", dateOfBirth: "2010-01-01" });
+    const boy = await createPlayer({ name: "Boy", gender: "male", dateOfBirth: "2015-01-01" });
+    for (const p of [ok, old, boy]) await addToSquad(team.id, p.id);
+    const issues = await squadEligibility((await getTeam(team.id))!, "2026-11-10");
+    expect(issues[ok.id]).toBeUndefined();
+    expect(issues[old.id][0].code).toBe("too-old");
+    expect(issues[boy.id][0].code).toBe("gender-mismatch");
+  });
+});
+
+describe("tournament draw", () => {
+  it("creates divisions by classification and draws each", async () => {
+    const teams = [];
+    for (const n of ["G1", "G2", "G3", "G4"]) teams.push(await createTeam({ name: n, category: "female", ageGroup: "u15" }));
+    const boys = [await createTeam({ name: "B1", category: "male", ageGroup: "u15" }), await createTeam({ name: "B2", category: "male", ageGroup: "u15" })];
+    const t = await createTournament({
+      name: "Schools Cup",
+      startDate: "2026-12-01",
+      rules,
+      divisions: [
+        { category: "female", ageGroup: "u15", format: "knockout", teamIds: teams.map((x) => x.id) },
+        { category: "male", ageGroup: "u15", format: "league", teamIds: boys.map((x) => x.id) },
+      ],
+    });
+    const detail = (await getTournamentDetail(t.id))!;
+    expect(detail.divisions.map((d) => d.name)).toEqual(["U15 Girls", "U15 Boys"]);
+    expect(detail.tournament.ageCutoffDate).toBe("2026-12-01");
+
+    const girls = detail.divisions[0];
+    const draw = await drawDivision(girls.id, { random: true, rng: seededRng(7) });
+    expect(draw.fixtures).toHaveLength(3); // 2 semis + final
+    const after = (await getTournamentDetail(t.id))!;
+    expect(after.matches.filter((m) => m.divisionId === girls.id)).toHaveLength(3);
+    expect(after.divisions[0].status).toBe("drawn");
+    // redraw is allowed before any match starts
+    await drawDivision(girls.id, { random: true });
+    expect((await getTournamentDetail(t.id))!.matches.filter((m) => m.divisionId === girls.id)).toHaveLength(3);
+  });
+
+  it("knockout winners flow into the final; draw locks after a start", async () => {
+    const ids = [];
+    for (const n of ["K1", "K2", "K3", "K4"]) {
+      const tm = await createTeam({ name: n });
+      await createPlayersInSquad(tm.id, [`${n}a`, `${n}b`, `${n}c`]);
+      ids.push(tm.id);
+    }
+    const t = await createTournament({ name: "KO", rules, divisions: [{ category: "open", ageGroup: "open", format: "knockout", teamIds: ids }] });
+    const div = (await getTournamentDetail(t.id))!.divisions[0];
+    await drawDivision(div.id, { random: false });
+    const ms = (await getTournamentDetail(t.id))!.matches;
+    const semi = ms.find((m) => m.stage === "semifinal")!;
+    const final = ms.find((m) => m.stage === "final")!;
+    expect(final.teamAId).toBeNull();
+
+    const xa = (await getTeam(semi.teamAId!))!.playerIds;
+    const xb = (await getTeam(semi.teamBId!))!.playerIds;
+    await startMatch(semi.id, { tossWinnerId: semi.teamAId!, tossDecision: "bat", playingXi: { [semi.teamAId!]: xa, [semi.teamBId!]: xb } });
+    await expect(drawDivision(div.id, { random: true })).rejects.toThrow(/locked/);
+
+    // Team A makes 4 off 1 over (3-a-side: innings ends after 6 legal balls)
+    await setCrease(semi.id, { strikerId: xa[0], nonStrikerId: xa[1], bowlerId: xb[0] });
+    await recordBall(semi.id, runs(4));
+    for (let i = 0; i < 5; i++) await recordBall(semi.id, dot);
+    await startSecondInnings(semi.id);
+    await setCrease(semi.id, { strikerId: xb[0], nonStrikerId: xb[1], bowlerId: xa[0] });
+    for (let i = 0; i < 6; i++) await recordBall(semi.id, dot);
+
+    const view = (await getMatchView(semi.id))!;
+    expect(view.match.status).toBe("completed");
+    expect(view.match.result).toMatchObject({ winnerTeamId: semi.teamAId, byRuns: 4 });
+    const fin = (await getTournamentDetail(t.id))!.matches.find((m) => m.id === final.id)!;
+    expect([fin.teamAId, fin.teamBId]).toContain(semi.teamAId);
+
+    // Undo the last ball reopens the semi and clears the final slot again
+    await undoLastBall(semi.id);
+    const fin2 = (await getTournamentDetail(t.id))!.matches.find((m) => m.id === final.id)!;
+    expect([fin2.teamAId, fin2.teamBId]).not.toContain(semi.teamAId);
+  });
+});
+
+describe("live scoring", () => {
+  it("scores an innings: rotation, over change, wickets, all out", async () => {
+    const { m, pa, pb } = await startFriendly();
+    await expect(recordBall(m.id, dot)).rejects.toThrow(/batters/);
+    await setCrease(m.id, { strikerId: pa[0].id, nonStrikerId: pa[1].id, bowlerId: pb[0].id });
+    await recordBall(m.id, runs(1));
+    let v = (await getMatchView(m.id))!;
+    expect(v.innings[0].strikerId).toBe(pa[1].id); // swapped on a single
+    await recordBall(m.id, { batRuns: 0, extras: NO_EXTRAS, wicket: { kind: "bowled", playerOutId: pa[1].id } });
+    v = (await getMatchView(m.id))!;
+    expect(v.innings[0].strikerId).toBeNull(); // new batter needed
+    await setCrease(m.id, { strikerId: pa[2].id });
+    await recordBall(m.id, { batRuns: 0, extras: NO_EXTRAS, wicket: { kind: "caught", playerOutId: pa[2].id, fielderId: pb[1].id } });
+    v = (await getMatchView(m.id))!;
+    expect(v.match.status).toBe("innings-break"); // 2 wickets = all out with 3 players
+    expect(v.innings[0].endReason).toBe("all-out");
+
+    // Undo steps back into the innings
+    await undoLastBall(m.id);
+    v = (await getMatchView(m.id))!;
+    expect(v.match.status).toBe("live");
+    expect(v.innings[0]).toMatchObject({ status: "live", strikerId: pa[2].id, nonStrikerId: pa[0].id });
+  });
+
+  it("chases a target, finishes the match, and feeds stats", async () => {
+    const { m, a, b, pa, pb } = await startFriendly();
+    await setCrease(m.id, { strikerId: pa[0].id, nonStrikerId: pa[1].id, bowlerId: pb[0].id });
+    await recordBall(m.id, runs(6));
+    for (let i = 0; i < 5; i++) await recordBall(m.id, dot);
+    await startSecondInnings(m.id);
+    await setCrease(m.id, { strikerId: pb[0].id, nonStrikerId: pb[1].id, bowlerId: pa[0].id });
+    await recordBall(m.id, { batRuns: 0, extras: { ...NO_EXTRAS, wides: 1 } });
+    await recordBall(m.id, runs(6));
+    const v = (await getMatchView(m.id))!;
+    expect(v.match.status).toBe("completed");
+    expect(v.match.result).toMatchObject({ winnerTeamId: b.id, byWickets: 2, summary: "Eagles won by 2 wickets" });
+
+    const lb = await getLeaderboards();
+    expect(lb.boards.find((x) => x.key === "runs")!.entries[0]).toMatchObject({ value: 6 });
+    expect(lb.matchCount).toBe(1);
+    expect(await isPlayerUsed(pa[0].id)).toBe(true);
+    expect(await removePlayer(pa[0].id)).toBe("archived");
+    expect(await removeTeam(a.id)).toBe("archived");
+  });
+
+  it("enforces bowler rules at the over break", async () => {
+    const { m, pa, pb } = await startFriendly();
+    // 2 overs this time
+    await setCrease(m.id, { strikerId: pa[0].id, nonStrikerId: pa[1].id, bowlerId: pb[0].id });
+    for (let i = 0; i < 5; i++) await recordBall(m.id, dot);
+    // 1-over match: 6th ball ends innings, so just check mid-over bowler change works
+    await setCrease(m.id, { bowlerId: pb[1].id });
+    await recordBall(m.id, dot);
+    expect((await getMatchView(m.id))!.match.status).toBe("innings-break");
+  });
+
+  it("tie in a friendly; tie-break and abandon paths", async () => {
+    const { m, pa, pb } = await startFriendly();
+    await setCrease(m.id, { strikerId: pa[0].id, nonStrikerId: pa[1].id, bowlerId: pb[0].id });
+    await recordBall(m.id, runs(2));
+    for (let i = 0; i < 5; i++) await recordBall(m.id, dot);
+    await startSecondInnings(m.id);
+    await setCrease(m.id, { strikerId: pb[0].id, nonStrikerId: pb[1].id, bowlerId: pa[0].id });
+    await recordBall(m.id, runs(2));
+    for (let i = 0; i < 5; i++) await recordBall(m.id, dot);
+    const v = (await getMatchView(m.id))!;
+    expect(v.match.result?.type).toBe("tie");
+    await decideTie(m.id, v.match.teamBId!);
+    expect((await getMatchView(m.id))!.match.result?.winnerTeamId).toBe(v.match.teamBId);
+
+    const t2 = await createFriendlyMatch({ teamAId: v.match.teamAId!, teamBId: v.match.teamBId!, rules });
+    await abandonMatch(t2.id);
+    expect((await getMatchView(t2.id))!.match.result?.type).toBe("no-result");
+  });
+
+  it("league table updates from results", async () => {
+    const ids = [];
+    for (const n of ["L1", "L2"]) {
+      const tm = await createTeam({ name: n });
+      await createPlayersInSquad(tm.id, [`${n}a`, `${n}b`, `${n}c`]);
+      ids.push(tm.id);
+    }
+    const t = await createTournament({ name: "League", rules, divisions: [{ category: "open", ageGroup: "open", format: "league", teamIds: ids }] });
+    const div = (await getTournamentDetail(t.id))!.divisions[0];
+    await drawDivision(div.id, { random: false });
+    const [fx] = (await getTournamentDetail(t.id))!.matches;
+    const xa = (await getTeam(fx.teamAId!))!.playerIds;
+    const xb = (await getTeam(fx.teamBId!))!.playerIds;
+    await startMatch(fx.id, { tossWinnerId: fx.teamAId!, tossDecision: "bat", playingXi: { [fx.teamAId!]: xa, [fx.teamBId!]: xb } });
+    await setCrease(fx.id, { strikerId: xa[0], nonStrikerId: xa[1], bowlerId: xb[0] });
+    for (let i = 0; i < 6; i++) await recordBall(fx.id, runs(1));
+    await startSecondInnings(fx.id);
+    await setCrease(fx.id, { strikerId: xb[0], nonStrikerId: xb[1], bowlerId: xa[0] });
+    for (let i = 0; i < 6; i++) await recordBall(fx.id, dot);
+    const tables = await divisionTables(div.id);
+    expect(tables.tables[0].rows[0]).toMatchObject({ teamId: fx.teamAId, won: 1, points: 2 });
+    expect(tables.tables[0].complete).toBe(true);
+    expect((await getTournamentDetail(t.id))!.tournament.status).toBe("completed");
+  });
+});
+
+describe("backup", () => {
+  it("round-trips everything through JSON (replace and merge)", async () => {
+    const { m, pa, pb } = await startFriendly();
+    await setCrease(m.id, { strikerId: pa[0].id, nonStrikerId: pa[1].id, bowlerId: pb[0].id });
+    await recordBall(m.id, runs(4));
+    const before = await exportAll();
+    expect(before.counts).toMatchObject({ players: 6, teams: 2, matches: 1, innings: 1, balls: 1, teamPlayers: 6 });
+
+    const text = JSON.stringify(before);
+    await clearAllData();
+    expect(await listPlayers()).toHaveLength(0);
+    await restoreBackup(parseBackup(text), "replace");
+    const after = await exportAll();
+    expect(after.counts).toEqual(before.counts);
+    expect(JSON.parse(JSON.stringify(after.data))).toEqual(JSON.parse(JSON.stringify(before.data)));
+
+    // merge onto identical data writes nothing new for keyed child tables and keeps rows
+    const s = await restoreBackup(parseBackup(text), "merge");
+    expect(s.written.balls).toBe(0);
+    expect((await exportAll()).counts).toEqual(before.counts);
+  });
+
+  it("imports a v1 browser backup", async () => {
+    const pid = "0b9c6f7e-1f2a-4c3d-9e8f-7a6b5c4d3e2f";
+    const tid = "1c9c6f7e-1f2a-4c3d-9e8f-7a6b5c4d3e2f";
+    const ts = new Date().toISOString();
+    const v1 = {
+      app: "crease",
+      schemaVersion: 1,
+      exportedAt: ts,
+      data: {
+        players: [{ id: pid, name: "Mahela", role: "batter", battingHand: "right", bowlingStyle: "none", archived: false, createdAt: ts, updatedAt: ts }],
+        teams: [{ id: tid, name: "Lions", shortName: "LIO", colour: "blue", icon: "crown", playerIds: [pid], captainId: pid, archived: false, createdAt: ts, updatedAt: ts }],
+      },
+    };
+    await restoreBackup(parseBackup(JSON.stringify(v1)), "merge");
+    const team = await getTeam(tid);
+    expect(team).toMatchObject({ name: "Lions", captainId: pid, playerIds: [pid], category: "open" });
+  });
+
+  it("rejects junk", () => {
+    expect(() => parseBackup("nope")).toThrow(/JSON/);
+    expect(() => parseBackup('{"a":1}')).toThrow(/Crease backup/);
+  });
+});

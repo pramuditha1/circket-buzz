@@ -1,14 +1,21 @@
 import { ChartColumn } from "lucide-react";
 import type { Metadata } from "next";
-import { ComingSoon } from "@/features/coming-soon";
+import { PageHeader } from "@/components/ui/misc";
+import { Leaderboards } from "@/features/stats/leaderboards";
+import { getLeaderboards } from "@/server/services/stats";
 
 export const metadata: Metadata = { title: "Stats" };
 
-export default function StatsPage() {
+export default async function StatsPage() {
+  const { boards, players, playerTeam, matchCount } = await getLeaderboards({}, 8);
   return (
-    <ComingSoon icon={<ChartColumn />} title="Stats" subtitle="Leaderboards across all your matches" heading="Stats appear once matches are scored">
-      Most runs, highest score, most wickets, best bowling and best fielder. All are calculated from ball-by-ball
-      scoring.
-    </ComingSoon>
+    <>
+      <PageHeader
+        icon={<ChartColumn />}
+        title="Stats"
+        subtitle={matchCount ? `Across ${matchCount} completed ${matchCount === 1 ? "match" : "matches"}` : "Leaderboards across all your matches"}
+      />
+      <Leaderboards data={{ boards, players, playerTeam, matchCount }} />
+    </>
   );
 }
