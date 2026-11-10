@@ -208,6 +208,10 @@ These are the rules the scoring engine must apply. They are configurable per tou
   - Over the age limit, or under the minimum → *not eligible* (error).
   - Missing gender or date of birth where it matters → warning ("missing age/gender").
 - Players added directly into a Girls/Women team default to female; Boys/Men to male.
+- **One team per player.** A player belongs to at most one team and can't play for two. The squad builder only
+  offers players who have no team (and says how many are on other teams); to transfer someone, remove them from
+  their current team first. The rule is enforced by a unique constraint in the database, so imports and scripts
+  can't break it either.
 
 ### 7.8 Statistics definitions
 | Stat | Definition |

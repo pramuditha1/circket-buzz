@@ -79,6 +79,8 @@ Each phase is implemented, tested (unit tests, build, and a manual run), committ
 - Browser end-to-end (headless Chrome against a production build and a throwaway database): create a Women's Open team, eligibility flag, wizard, knockout draw reveal, toss, XI, score a full match with a wicket and a wide, chase and win, standings, stats, player profile, undo and re-score, backup download, 390 px layouts with no horizontal overflow, no console errors.
 - Export, fresh database, migrate, import round trip gives identical row counts (the local to cloud path).
 
+**Rule added after review: one team per player.** Unique constraint on `team_players.player_id` (migration `0001_one_team_per_player`, tested on data that already had duplicates), friendly service error, pool shows only unassigned players, "No team" filter on the Players page, backup import handling, and 4 more tests (35 total).
+
 **Known gaps / next**
 - Cloud deployment (Phase 6) needs a cloud Postgres connection string.
 - No authentication (single user by design): anyone who can reach the deployed URL can edit. Add a simple password gate before sharing a public URL.

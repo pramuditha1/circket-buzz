@@ -100,7 +100,7 @@ erDiagram
 |---|---|
 | `players` | `gender`, `date_of_birth` (for eligibility), role, batting hand, bowling style, `archived` |
 | `teams` | **`category`** (`male`/`female`/`open`) and **`age_group`** (`u11`…`u19`, `open`, `o40`), colour, icon, captain, keeper |
-| `team_players` | Squad membership with order (a player may be in several teams) |
+| `team_players` | Squad membership with order. **Unique on `player_id`: a player belongs to at most one team** (migration `0001` cleans up older duplicates, keeping the earliest) |
 | `tournaments` | Default rules and points as JSON, `age_cutoff_date` |
 | `divisions` | One competition per classification, e.g. "U15 Girls", with its own format (league / knockout / groups), group settings and status |
 | `division_teams` | Teams in a division, seed, group name |
@@ -112,6 +112,7 @@ erDiagram
 Design decisions:
 - **Event-sourced scoring.** Totals are never stored; scorecards, tables, NRR and leaderboards are derived from `balls`. Undo deletes the last row and restores the crease.
 - **Divisions come from classification.** Teams with the same age group and category are drawn together, so a girls U15 team is never drawn against boys or adults.
+- **One team per player** is a database constraint, checked again in `addToSquad` (friendly error) and in backup import (v1 files keep the first team; v2 files with duplicates are rejected; merge never moves a player).
 - **Archive instead of delete** for players and teams that appear in matches, so historical stats stay correct.
 - **UUID primary keys** (`gen_random_uuid()`), so rows can be exported and imported between databases without id clashes.
 - **Rules snapshot on each match**, so editing a tournament later never rewrites history.

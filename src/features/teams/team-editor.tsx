@@ -18,7 +18,6 @@ import { nextRole } from "@/domain/defaults";
 import { PLAYER_ROLES, type PlayerRole } from "@/domain/types";
 import { PlayerEditorModal } from "@/features/players/player-editor";
 import { BulkAddModal, QuickAddBar } from "@/features/players/quick-add";
-import type { TeamChip } from "@/features/players/players-view";
 import { TeamDesignModal } from "@/features/teams/team-design-modal";
 import { call, settle } from "@/lib/act";
 import { teamColour } from "@/lib/palette";
@@ -38,13 +37,12 @@ import type { TeamWithSquad } from "@/server/services/teams";
 export function TeamEditor({
   team,
   players,
-  teamIndex,
-  teams,
+  takenIds,
 }: {
   team: TeamWithSquad;
   players: PlayerRow[];
-  teamIndex: Record<string, string[]>;
-  teams: TeamChip[];
+  /** Players who already belong to another team (a player can only be in one team). */
+  takenIds: string[];
 }) {
   const router = useRouter();
   const [designOpen, setDesignOpen] = useState(false);
@@ -54,7 +52,7 @@ export function TeamEditor({
   const [query, setQuery] = useState("");
   const c = teamColour(team.colour);
   const today = todayIso();
-  const teamById = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
+  const taken = new Set(takenIds);
 
   const byId = useMemo(() => new Map(players.map((p) => [p.id, p])), [players]);
   const squad = team.playerIds.map((pid) => byId.get(pid)).filter((p): p is PlayerRow => !!p);
@@ -64,15 +62,17 @@ export function TeamEditor({
   const warnCount = squadIssues.filter((list) => list.length > 0 && list.every((i) => i.severity === "warning")).length;
 
   const q = query.trim().toLowerCase();
-  const pool = players
-      .filter((p) => !p.archived && !team.playerIds.includes(p.id) && (!q || p.name.toLowerCase().includes(q)))
-      .map((p) => ({ p, issues: eligibilityIssues(p, team, today), others: teamIndex[p.id]?.length ?? 0 }))
-      .sort(
-        (a, b) =>
-          Number(a.issues.some((i) => i.severity === "error")) - Number(b.issues.some((i) => i.severity === "error")) ||
-          a.others - b.others ||
-          a.p.name.localeCompare(b.p.name),
-      );
+  // Only players who aren't on any team can be added (one team per player).
+  const free = players.filter((p) => !p.archived && !team.playerIds.includes(p.id) && !taken.has(p.id));
+  const onOtherTeams = players.filter((p) => !p.archived && !team.playerIds.includes(p.id) && taken.has(p.id)).length;
+  const pool = free
+    .filter((p) => !q || p.name.toLowerCase().includes(q))
+    .map((p) => ({ p, issues: eligibilityIssues(p, team, today) }))
+    .sort(
+      (a, b) =>
+        Number(a.issues.some((i) => i.severity === "error")) - Number(b.issues.some((i) => i.severity === "error")) ||
+        a.p.name.localeCompare(b.p.name),
+    );
 
   const roleCounts = PLAYER_ROLES.map((r) => ({ role: r, n: squad.filter((p) => p.role === r).length }));
 
@@ -207,18 +207,25 @@ export function TeamEditor({
           <h2 id="pool-title" className="text-xl font-bold">
             Add from player pool
           </h2>
+          <p className="-mt-1 text-sm text-muted-foreground">
+            Players without a team. A player can only be in one team
+            {onOtherTeams > 0 && ` (${onOtherTeams} ${onOtherTeams === 1 ? "is" : "are"} already on other teams)`}.
+          </p>
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input aria-label="Search player pool" placeholder="Search players" value={query} onChange={(e) => setQuery(e.target.value)} className="h-11 pl-10" />
           </div>
           {pool.length === 0 ? (
             <p className="rounded-3xl border-2 border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-              {query ? "No players match." : "Everyone in your pool is already in this squad."}
+              {query
+                ? "No players match."
+                : free.length === 0 && onOtherTeams > 0
+                  ? "Everyone else is already on a team. Type a new player above, or remove someone from their team first."
+                  : "No players without a team. Type a new player above."}
             </p>
           ) : (
             <ul className="max-h-[60vh] space-y-2 overflow-y-auto pr-1" aria-label="Players you can add">
               {pool.map(({ p, issues: iss }) => {
-                const others = (teamIndex[p.id] ?? []).map((tid) => teamById.get(tid)).filter(Boolean) as TeamChip[];
                 const blocked = iss.some((x) => x.severity === "error");
                 const { Icon, label } = ROLE_META[p.role];
                 return (
@@ -239,14 +246,6 @@ export function TeamEditor({
                           {p.dateOfBirth && <span>· {ageOn(p.dateOfBirth, today)}y</span>}
                           {iss[0] && (
                             <span className={iss[0].severity === "error" ? "text-accent" : "text-warning"}>· {iss[0].message}</span>
-                          )}
-                          {others.length > 0 && (
-                            <span className="inline-flex items-center gap-1">
-                              · also in
-                              {others.map((t) => (
-                                <TeamBadge key={t.id} colour={t.colour} icon={t.icon} size="xs" label={t.name} className="size-5 rounded-md [&_svg]:size-3" />
-                              ))}
-                            </span>
                           )}
                         </span>
                       </span>

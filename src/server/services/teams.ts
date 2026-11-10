@@ -6,7 +6,7 @@ import { suggestShortName } from "@/domain/defaults";
 import type { AgeGroupKey, Gender, PlayerRole, TeamCategory } from "@/domain/types";
 import { TEAM_COLOURS } from "@/lib/palette";
 import { TEAM_ICON_KEYS } from "@/lib/team-icon-keys";
-import { assert } from "./errors";
+import { assert, UserError } from "./errors";
 import { cleanName, createPlayers } from "./players";
 
 export type TeamWithSquad = TeamRow & { playerIds: string[] };
@@ -86,11 +86,34 @@ async function nextPosition(teamId: string): Promise<number> {
   return (m ?? 0) + 1;
 }
 
+/** The team a player currently belongs to (a player can be in at most one), or null if they're free. */
+export async function teamOfPlayer(playerId: string): Promise<{ teamId: string; teamName: string } | null> {
+  const [row] = await db
+    .select({ teamId: teams.id, teamName: teams.name })
+    .from(teamPlayers)
+    .innerJoin(teams, eq(teams.id, teamPlayers.teamId))
+    .where(eq(teamPlayers.playerId, playerId));
+  return row ?? null;
+}
+
+/**
+ * Add a player to a squad. A player can only be in ONE team, so this refuses if they're already
+ * in another team (remove them there first). Adding someone already in this squad is a no-op.
+ */
 export async function addToSquad(teamId: string, playerId: string): Promise<void> {
-  await db
-    .insert(teamPlayers)
-    .values({ teamId, playerId, position: await nextPosition(teamId) })
-    .onConflictDoNothing();
+  const current = await teamOfPlayer(playerId);
+  if (current?.teamId === teamId) return;
+  if (current) {
+    const [p] = await db.select({ name: players.name }).from(players).where(eq(players.id, playerId));
+    throw new UserError(`${p?.name ?? "This player"} is already in ${current.teamName}. A player can only be in one team: remove them there first.`);
+  }
+  try {
+    await db.insert(teamPlayers).values({ teamId, playerId, position: await nextPosition(teamId) });
+  } catch (e) {
+    // Lost a race with another request: the unique index caught it.
+    if ((e as { code?: string }).code === "23505") throw new UserError("That player was just added to another team.");
+    throw e;
+  }
 }
 
 export async function removeFromSquad(teamId: string, playerId: string): Promise<void> {

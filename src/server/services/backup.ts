@@ -130,6 +130,15 @@ export function parseBackup(text: string): BackupFile {
   for (const t of BACKUP_TABLES) out[t] = (data[t] ?? []) as Row[];
   for (const p of out.players) if (!p.id || !p.name) throw new UserError("The backup file is damaged (players).");
   for (const t of out.teams) if (!t.id || !t.name) throw new UserError("The backup file is damaged (teams).");
+  const seen = new Map<string, string>();
+  for (const tp of out.teamPlayers) {
+    const pid = String(tp.playerId);
+    if (seen.has(pid) && seen.get(pid) !== String(tp.teamId)) {
+      const name = out.players.find((p) => p.id === pid)?.name ?? pid;
+      throw new UserError(`The backup puts ${name} in more than one team. A player can only be in one team.`);
+    }
+    seen.set(pid, String(tp.teamId));
+  }
   return { app: BACKUP_APP_ID, schemaVersion: BACKUP_VERSION, exportedAt, counts: countsOf(out), data: out };
 }
 
@@ -155,6 +164,7 @@ function convertV1(data: Record<string, unknown[]>, exportedAt: string): BackupF
   const ids = new Set(playerRows.map((p) => p.id as string));
   const teamRows: Row[] = [];
   const squad: Row[] = [];
+  const assigned = new Set<string>(); // the old browser version let a player be in several teams; keep the first
   for (const t of ts.data.filter((t) => ok(t.id))) {
     teamRows.push({
       id: t.id,
@@ -170,7 +180,17 @@ function convertV1(data: Record<string, unknown[]>, exportedAt: string): BackupF
       createdAt: t.createdAt,
       updatedAt: t.updatedAt,
     });
-    t.playerIds.filter((p) => ids.has(p)).forEach((playerId, i) => squad.push({ teamId: t.id, playerId, position: i + 1 }));
+    t.playerIds
+      .filter((p) => ids.has(p) && !assigned.has(p))
+      .forEach((playerId, i) => {
+        assigned.add(playerId);
+        squad.push({ teamId: t.id, playerId, position: i + 1 });
+      });
+  }
+  for (const t of teamRows) {
+    for (const k of ["captainId", "keeperId"] as const) {
+      if (t[k] && !squad.some((x) => x.teamId === t.id && x.playerId === t[k])) t[k] = null;
+    }
   }
   const out = Object.fromEntries(BACKUP_TABLES.map((t) => [t, []])) as unknown as BackupFile["data"];
   out.players = playerRows;
@@ -232,7 +252,12 @@ async function insertChunks(tx: Tx, name: BackupTable, rows: Row[], mode: Restor
         .returning();
       written += res.length;
     } else {
-      const res = await tx.insert(table).values(chunk as never).onConflictDoNothing({ target }).returning();
+      // Squad rows: a player already on another local team stays there (one team per player).
+      const res = await tx
+        .insert(table)
+        .values(chunk as never)
+        .onConflictDoNothing(name === "teamPlayers" ? undefined : { target })
+        .returning();
       written += res.length;
     }
   }

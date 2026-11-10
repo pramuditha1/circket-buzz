@@ -26,7 +26,7 @@ export interface TeamChip {
   icon: string;
 }
 
-type RoleFilter = "all" | PlayerRole | "female" | "male";
+type RoleFilter = "all" | PlayerRole | "female" | "male" | "free";
 
 export function PlayersView({
   players,
@@ -47,6 +47,7 @@ export function PlayersView({
   const active = players.filter((p) => !p.archived);
   const archivedCount = players.length - active.length;
   const today = todayIso();
+  const freeCount = active.filter((p) => !teamIndex[p.id]?.length).length;
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -55,10 +56,11 @@ export function PlayersView({
         p.archived === showArchived &&
         (filter === "all" ||
           p.role === filter ||
+          (filter === "free" && !(teamIndex[p.id]?.length)) ||
           ((filter === "female" || filter === "male") && p.gender === filter)) &&
         (!q || p.name.toLowerCase().includes(q)),
     );
-  }, [players, query, filter, showArchived]);
+  }, [players, query, filter, showArchived, teamIndex]);
 
   const editing = players.find((p) => p.id === editingId) ?? null;
 
@@ -88,6 +90,9 @@ export function PlayersView({
               </FilterChip>
             );
           })}
+          <FilterChip active={filter === "free"} onClick={() => setFilter("free")}>
+            <Users className="size-4" /> No team ({freeCount})
+          </FilterChip>
           <FilterChip active={filter === "female"} onClick={() => setFilter("female")}>
             <Venus className="size-4" /> Girls / Women
           </FilterChip>
@@ -137,8 +142,9 @@ export function PlayersView({
                     {(teamIndex[p.id] ?? []).map((tid) => {
                       const t = teamById.get(tid);
                       return t ? (
-                        <span key={tid} title={t.name}>
-                          <TeamBadge colour={t.colour} icon={t.icon} size="xs" label={t.name} />
+                        <span key={tid} className="inline-flex items-center gap-1 text-xs text-muted-foreground" title={t.name}>
+                          <TeamBadge colour={t.colour} icon={t.icon} size="xs" />
+                          <span className="max-w-24 truncate">{t.name}</span>
                         </span>
                       ) : null;
                     })}

@@ -93,7 +93,8 @@ export const teamPlayers = pgTable(
     position: integer().notNull().default(0),
     createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.teamId, t.playerId] }), index("team_players_player_idx").on(t.playerId)],
+  // A player belongs to at most ONE team: enforced here so no code path can break it.
+  (t) => [primaryKey({ columns: [t.teamId, t.playerId] }), uniqueIndex("team_players_player_uq").on(t.playerId)],
 );
 
 // ─── Tournaments & divisions ────────────────────────────────────────────────

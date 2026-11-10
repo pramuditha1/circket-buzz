@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { db } from "@/db";
+import { teamPlayers } from "@/db/schema";
 import { defaultMatchRules } from "@/domain/defaults";
 import { seededRng } from "@/domain/draw";
 import { NO_EXTRAS } from "@/domain/types";
@@ -25,6 +27,7 @@ import {
   removeFromSquad,
   removeTeam,
   squadEligibility,
+  teamOfPlayer,
   toggleCaptain,
 } from "./teams";
 import { createTournament, divisionTables, drawDivision, getTournamentDetail } from "./tournaments";
@@ -80,6 +83,50 @@ describe("players & teams", () => {
     expect(issues[ok.id]).toBeUndefined();
     expect(issues[old.id][0].code).toBe("too-old");
     expect(issues[boy.id][0].code).toBe("gender-mismatch");
+  });
+});
+
+describe("one team per player", () => {
+  it("refuses to add a player who is already in another team, until they're removed there", async () => {
+    const a = await createTeam({ name: "Alpha" });
+    const b = await createTeam({ name: "Bravo" });
+    const [p] = await createPlayersInSquad(a.id, ["Solo Star"]);
+    await expect(addToSquad(b.id, p.id)).rejects.toThrow(/Solo Star is already in Alpha.*only be in one team/);
+    expect((await getTeam(b.id))?.playerIds).toEqual([]);
+    expect(await teamOfPlayer(p.id)).toMatchObject({ teamName: "Alpha" });
+
+    await addToSquad(a.id, p.id); // already in this squad: harmless no-op
+    expect((await getTeam(a.id))?.playerIds).toEqual([p.id]);
+
+    await removeFromSquad(a.id, p.id); // released, so Bravo can take them
+    await addToSquad(b.id, p.id);
+    expect((await getTeam(b.id))?.playerIds).toEqual([p.id]);
+    expect(await teamOfPlayer(p.id)).toMatchObject({ teamName: "Bravo" });
+  });
+
+  it("is enforced by the database itself, not only by the service", async () => {
+    const a = await createTeam({ name: "Alpha" });
+    const b = await createTeam({ name: "Bravo" });
+    const [p] = await createPlayersInSquad(a.id, ["Solo Star"]);
+    await expect(db.insert(teamPlayers).values({ teamId: b.id, playerId: p.id })).rejects.toThrow();
+  });
+
+  it("rejects a backup that puts a player in two teams, and merge never moves a player", async () => {
+    const a = await createTeam({ name: "Alpha" });
+    const b = await createTeam({ name: "Bravo" });
+    const [p] = await createPlayersInSquad(a.id, ["Solo Star"]);
+    const backup = await exportAll();
+
+    const bad = JSON.parse(JSON.stringify(backup));
+    bad.data.teamPlayers.push({ teamId: b.id, playerId: p.id, position: 1, createdAt: new Date().toISOString() });
+    expect(() => parseBackup(JSON.stringify(bad))).toThrow(/Solo Star in more than one team/);
+
+    // Merge: a different local team already has this player, so the incoming row is skipped.
+    await removeFromSquad(a.id, p.id);
+    await addToSquad(b.id, p.id);
+    await restoreBackup(parseBackup(JSON.stringify(backup)), "merge");
+    expect((await getTeam(b.id))?.playerIds).toEqual([p.id]);
+    expect((await getTeam(a.id))?.playerIds).toEqual([]);
   });
 });
 
@@ -292,6 +339,26 @@ describe("backup", () => {
     await restoreBackup(parseBackup(JSON.stringify(v1)), "merge");
     const team = await getTeam(tid);
     expect(team).toMatchObject({ name: "Lions", captainId: pid, playerIds: [pid], category: "open" });
+  });
+
+  it("old browser backups with a player in two teams keep the first team only", async () => {
+    const pid = "0b9c6f7e-1f2a-4c3d-9e8f-7a6b5c4d3e2f";
+    const t1 = "1c9c6f7e-1f2a-4c3d-9e8f-7a6b5c4d3e2f";
+    const t2 = "2c9c6f7e-1f2a-4c3d-9e8f-7a6b5c4d3e2f";
+    const ts = new Date().toISOString();
+    const team = (id: string, name: string) => ({ id, name, shortName: name.slice(0, 3), colour: "blue", icon: "crown", playerIds: [pid], captainId: pid, archived: false, createdAt: ts, updatedAt: ts });
+    const v1 = {
+      app: "crease",
+      schemaVersion: 1,
+      exportedAt: ts,
+      data: {
+        players: [{ id: pid, name: "Twin", role: "batter", archived: false, createdAt: ts, updatedAt: ts }],
+        teams: [team(t1, "First"), team(t2, "Second")],
+      },
+    };
+    await restoreBackup(parseBackup(JSON.stringify(v1)), "replace");
+    expect((await getTeam(t1))?.playerIds).toEqual([pid]);
+    expect((await getTeam(t2))).toMatchObject({ playerIds: [], captainId: null }); // captain cleared with the squad spot
   });
 
   it("rejects junk", () => {
