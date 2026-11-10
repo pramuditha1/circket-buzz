@@ -178,7 +178,7 @@ const drawCanvas = z.object({
           id: nodeId,
           type: z.literal("match"),
           position: xy,
-          data: z.object({ label: z.string().trim().max(40).optional(), stage: z.enum(KO_STAGES) }),
+          data: z.object({ label: z.string().trim().max(40).optional(), stage: z.enum(KO_STAGES), column: z.number().int().min(0).max(20).optional() }),
         }),
       ]),
     )
@@ -200,6 +200,11 @@ export async function publishDrawAction(divisionId: string, canvas: z.input<type
 
 export async function clearDrawAction(divisionId: string) {
   return run(() => tournamentsSvc.clearDraw(id.parse(divisionId)));
+}
+
+/** Put every team of the tournament into one draw (only before any match starts). */
+export async function combineDivisionsAction(tournamentId: string) {
+  return run(() => tournamentsSvc.combineDivisions(id.parse(tournamentId)));
 }
 
 export async function refreshAction() {

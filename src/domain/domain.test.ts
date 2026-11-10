@@ -3,6 +3,7 @@ import { ageOn, classificationLabel, eligibilityIssues, groupByClassification } 
 import { defaultMatchRules } from "./defaults";
 import { roundRobin } from "./draw";
 import { H, compileDraw, connect, connectionError, matchLabels, reconcileCanvas, teamNodeId, type DrawCanvas } from "./draw-canvas";
+import { addMatch, addNextRound, canAddNextRound, giveBye, pairTeams, addTeamToGroup, byeTeamIds, clearSlot, layoutBoard, normalizeBoard, placedTeamIds, removeNode, setSlot, slotChoices, stageFor } from "./draw-board";
 import { sketch } from "./draw-sketch";
 import {
   ballLabel,
@@ -305,6 +306,105 @@ describe("manual draw canvas", () => {
     const synced = reconcileCanvas(s.canvas, ["q", "new"]);
     expect(synced.nodes.filter((n) => n.type === "team").map((n) => n.id)).toEqual([teamNodeId("q"), teamNodeId("new")]);
     expect(synced.edges.some((e) => e.source === teamNodeId("p"))).toBe(false);
+  });
+});
+
+describe("draw board", () => {
+  const teams = ["t1", "t2", "t3", "t4", "t5", "t6"];
+  const fresh = () => normalizeBoard(reconcileCanvas(null, teams));
+  const compile = (c: DrawCanvas) => compileDraw(c, { teamIds: teams, newId, teamName: (id) => id.toUpperCase() });
+
+  it("pairs teams, gives a bye, and feeds winners into later stages", () => {
+    let c = fresh();
+    c = addMatch(c, "m1");
+    c = addMatch(c, "m2");
+    c = setSlot(c, "m1", "a", { team: "t1" }).canvas;
+    c = setSlot(c, "m1", "b", { team: "t2" }).canvas;
+    c = setSlot(c, "m2", "a", { team: "t3" }).canvas;
+    c = setSlot(c, "m2", "b", { team: "t4" }).canvas;
+    c = addNextRound(c, () => "sf1"); // winner m1 v winner m2
+    c = giveBye(c, "t5", () => "sf2").canvas;
+    c = giveBye(c, "t6", () => "never").canvas; // joins t5's open slot
+    c = addNextRound(c, () => "final");
+    const d = compile(c);
+    expect(d.issues).toEqual([]);
+    const f = new Map(d.fixtures.map((x) => [x.id, x]));
+    expect(f.get("m1")).toMatchObject({ stage: "quarterfinal", teamAId: "t1", teamBId: "t2", round: 1 });
+    expect(f.get("sf1")).toMatchObject({ stage: "semifinal", teamAId: null, teamASource: { kind: "match", matchId: "m1", outcome: "winner" } });
+    expect(f.get("sf2")).toMatchObject({ teamAId: "t5", teamBId: "t6" });
+    expect(f.get("final")).toMatchObject({ stage: "final", teamASource: { kind: "match", matchId: "sf1" }, teamBSource: { kind: "match", matchId: "sf2" } });
+    const col = layoutBoard(c);
+    expect([col.get("m1")!.col, col.get("sf1")!.col, col.get("final")!.col]).toEqual([0, 1, 2]);
+    expect(byeTeamIds(c)).toEqual(new Set(["t5", "t6"]));
+    expect(canAddNextRound(c)).toBe(false);
+  });
+
+  it("winners fill the open slot next to a bye before new matches are made", () => {
+    let c = fresh();
+    c = pairTeams(c, "t1", "t2", "m1").canvas;
+    c = pairTeams(c, "t3", "t4", "m2").canvas;
+    expect(pairTeams(c, "t5", "t5", "x").error).toMatch(/itself/);
+    // Two unlinked matches: neither is "the final" yet.
+    expect([stageFor(c).get("m1"), stageFor(c).get("m2")]).toEqual(["round", "round"]);
+    expect(pairTeams(c, "t1", "t5", "x").error).toMatch(/already in the draw/);
+    c = giveBye(c, "t5", () => "r2a").canvas;
+    c = addNextRound(c, () => "r2b");
+    const into = (id: string) => c.edges.filter((e) => e.target === id).map((e) => e.source).sort();
+    // m1's winner meets the team with the bye; m2's winner waits in a new match.
+    expect(into("r2a")).toEqual(["m1", "team:t5"]);
+    expect(into("r2b")).toEqual(["m2"]);
+    c = setSlot(c, "r2b", "b", { team: "t6" }).canvas; // a second bye
+    expect(byeTeamIds(c)).toEqual(new Set(["t5", "t6"]));
+    expect(canAddNextRound(c)).toBe(true);
+    c = addNextRound(c, () => "fin");
+    expect(into("fin")).toEqual(["r2a", "r2b"]);
+    expect(stageFor(c).get("fin")).toBe("final");
+    expect(stageFor(c).get("r2a")).toBe("semifinal");
+    expect(canAddNextRound(c)).toBe(false);
+    expect(compileDraw(c, { teamIds: teams, newId }).issues).toEqual([]);
+  });
+
+  it("a team placed in a later round has a bye; moving a team out frees it", () => {
+    let c = fresh();
+    c = addMatch(c, "m1");
+    c = setSlot(c, "m1", "a", { team: "t1" }).canvas;
+    c = setSlot(c, "m1", "b", { team: "t2" }).canvas;
+    c = addMatch(c, "fin");
+    c = setSlot(c, "fin", "a", { winner: "m1" }).canvas;
+    c = setSlot(c, "fin", "b", { team: "t3" }).canvas;
+    expect([...byeTeamIds(c)]).toEqual(["t3"]);
+    expect(compile(c).fixtures.find((x) => x.id === "fin")).toMatchObject({ stage: "final", teamBId: "t3" });
+    expect(placedTeamIds(c)).toEqual(new Set(["t1", "t2", "t3"]));
+    expect(slotChoices(c, "m1", "a").teams).toEqual(["t4", "t5", "t6"]);
+    c = clearSlot(c, "fin", "b");
+    expect(placedTeamIds(c).has("t3")).toBe(false);
+    expect(slotChoices(c, "fin", "b").teams).toContain("t3");
+  });
+
+  it("refuses loops and the same team twice in one match, and removing a match frees its links", () => {
+    let c = fresh();
+    c = addMatch(c, "m1");
+    c = addMatch(c, "m2");
+    c = setSlot(c, "m1", "a", { team: "t1" }).canvas;
+    c = setSlot(c, "m2", "a", { winner: "m1" }).canvas;
+    expect(setSlot(c, "m1", "b", { winner: "m2" }).error).toMatch(/loop/);
+    expect(setSlot(c, "m1", "b", { team: "t1" }).error).toMatch(/already in the draw/);
+    expect(slotChoices(c, "m1", "b").winners).toEqual([]);
+    c = removeNode(c, "m2");
+    expect(c.edges.some((e) => e.source === "m1")).toBe(false);
+    expect(slotChoices(c, "m1", "b").winners).toEqual([]);
+  });
+
+  it("offers group places and fills a group", () => {
+    let c = fresh();
+    c = { ...c, nodes: [...c.nodes, { id: "g", type: "group", position: { x: 0, y: 0 }, data: { name: "A" } }] };
+    c = addTeamToGroup(c, "g", "t1").canvas;
+    c = addTeamToGroup(c, "g", "t2").canvas;
+    c = addMatch(c, "m1");
+    expect(slotChoices(c, "m1", "a").groups).toEqual([{ id: "g", name: "A", positions: [1, 2] }]);
+    expect(layoutBoard(c).get("m1")!.col).toBe(0);
+    c = setSlot(c, "m1", "a", { group: "g", position: 1 }).canvas;
+    expect(layoutBoard(c).get("m1")!.col).toBe(1);
   });
 });
 

@@ -6,6 +6,7 @@ import {
   CircleAlert,
   GitBranch,
   Grid2x2,
+  Layers,
   ListOrdered,
   Lock,
   MapPin,
@@ -29,11 +30,11 @@ import { Confirm } from "@/components/ui/modal";
 import { formatNrr, type TableRow } from "@/domain/stats";
 import type { DrawCanvas } from "@/domain/draw-canvas";
 import type { MatchStage, TournamentFormat } from "@/domain/types";
-import { DrawBuilder } from "@/features/tournaments/draw-builder";
+import { DrawBoard } from "@/features/tournaments/draw-board";
 import { Leaderboards, type LeaderboardsData } from "@/features/stats/leaderboards";
 import { settle } from "@/lib/act";
 import { cn, formatDate, plural } from "@/lib/utils";
-import { deleteTournamentAction } from "@/server/actions";
+import { combineDivisionsAction, deleteTournamentAction } from "@/server/actions";
 import type { MatchListItem } from "@/server/services/matches";
 
 export interface TeamInfo {
@@ -86,12 +87,14 @@ export interface TournamentData {
   teams: Record<string, TeamInfo>;
 }
 
-type Tab = "fixtures" | "draw" | "table" | "teams" | "stats";
+type Tab = "draw" | "table" | "teams" | "stats";
 
 export function TournamentView({ t }: { t: TournamentData }) {
   const router = useRouter();
-  const [divId, setDivId] = useState(t.divisions[0]?.id);
+  const [divId, setDivId] = useState<string | undefined>(t.divisions[0]?.id);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmCombine, setConfirmCombine] = useState(false);
+  const canCombine = t.divisions.length > 1 && t.divisions.every((d) => !d.started);
   const div = t.divisions.find((d) => d.id === divId) ?? t.divisions[0];
 
   return (
@@ -151,7 +154,34 @@ export function TournamentView({ t }: { t: TournamentData }) {
         </div>
       )}
 
+      {canCombine && (
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-border bg-surface p-3 text-sm">
+          <Layers className="size-5 shrink-0 text-primary" />
+          <p className="min-w-0 flex-1">
+            Your teams are split into <strong>{plural(t.divisions.length, "separate draw")}</strong> by age group and category.
+          </p>
+          <Button size="sm" variant="soft" onClick={() => setConfirmCombine(true)}>
+            <Workflow className="size-4" /> Put all teams in one draw
+          </Button>
+        </div>
+      )}
+
       {div && <DivisionPanel key={div.id} t={t} d={div} />}
+
+      <Confirm
+        open={confirmCombine}
+        onOpenChange={setConfirmCombine}
+        title="Put all teams in one draw?"
+        description={`All ${plural(Object.keys(t.teams).length, "team")} go on one board. Draws you have built or published for the separate groups are cleared (no match has started, so no scores are lost).`}
+        confirmLabel="Combine"
+        icon={<Workflow className="size-6" />}
+        onConfirm={async () => {
+          if ((await settle(combineDivisionsAction(t.id), { success: "All teams are now in one draw" })).ok) {
+            setConfirmCombine(false);
+            setDivId(undefined);
+          }
+        }}
+      />
 
       <Confirm
         open={confirmDelete}
@@ -169,13 +199,12 @@ export function TournamentView({ t }: { t: TournamentData }) {
 }
 
 function DivisionPanel({ t, d }: { t: TournamentData; d: DivisionData }) {
-  const hasTable = d.format !== "knockout";
-  const [tab, setTab] = useState<Tab>("fixtures");
+  const hasTable = d.status !== "draft" && d.format !== "knockout";
+  const [tab, setTab] = useState<Tab>("draw");
   const [editing, setEditing] = useState(false);
-  const builderTeams = d.teams.map(({ teamId }) => t.teams[teamId]).filter(Boolean);
+  const boardTeams = d.teams.map(({ teamId }) => t.teams[teamId]).filter(Boolean);
   const tabs: { key: Tab; label: string; icon: React.ReactNode }[] = [
-    { key: "fixtures", label: d.format === "knockout" ? "Bracket" : "Fixtures", icon: d.format === "knockout" ? <GitBranch /> : <ListOrdered /> },
-    ...(d.canvas ? [{ key: "draw" as Tab, label: "Draw", icon: <Workflow /> }] : []),
+    { key: "draw", label: "Draw", icon: <Workflow /> },
     ...(hasTable ? [{ key: "table" as Tab, label: "Table", icon: <Table2 /> }] : []),
     { key: "teams", label: "Teams", icon: <Users /> },
     { key: "stats", label: "Stats", icon: <Sparkles /> },
@@ -187,6 +216,7 @@ function DivisionPanel({ t, d }: { t: TournamentData; d: DivisionData }) {
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="text-2xl font-bold">{d.name}</h2>
         <ClassificationPill category={d.category} ageGroupKey={d.ageGroup} />
+        <span className="text-sm text-muted-foreground">{plural(d.teams.length, "team")}</span>
         {d.status !== "draft" && (
           <Pill className="gap-1 [&_svg]:size-3.5">
             {FORMAT_LABELS[d.format].icon} {FORMAT_LABELS[d.format].label}
@@ -199,21 +229,34 @@ function DivisionPanel({ t, d }: { t: TournamentData; d: DivisionData }) {
         <div role="status" className="flex gap-3 rounded-2xl bg-accent-soft p-3 text-sm text-accent-soft-foreground">
           <CircleAlert className="size-5 shrink-0" />
           <p>
-            {plural(ineligibleTeams, "team")} {ineligibleTeams === 1 ? "has" : "have"} players outside the {d.name} rules (age on the cut-off date or
-            category). See the Teams tab.
+            {plural(ineligibleTeams, "team")} {ineligibleTeams === 1 ? "has" : "have"} players outside their team&apos;s age group or category on the cut-off
+            date. See the Teams tab.
           </p>
         </div>
       )}
 
       {d.status === "draft" ? (
-        <DrawSetup d={d} teams={builderTeams} />
+        <section className="space-y-3" aria-label="Build the draw">
+          <div className="flex items-center gap-3">
+            <div className="grid size-12 shrink-0 place-items-center rounded-2xl bg-primary-soft text-primary-soft-foreground">
+              <Workflow className="size-6" />
+            </div>
+            <div>
+              <h3 className="text-lg font-bold">Build the draw</h3>
+              <p className="text-sm text-muted-foreground">
+                Pair teams into matches, give byes, and send winners to the next round. Later rounds fill in as you score.
+              </p>
+            </div>
+          </div>
+          <DrawBoard divisionId={d.id} teams={boardTeams} canvas={d.canvas} mode="draft" />
+        </section>
       ) : editing ? (
         <section className="space-y-3" aria-label="Edit draw">
           <h3 className="flex items-center gap-2 text-lg font-bold">
             <PencilRuler className="size-5 text-primary" /> Edit the draw
           </h3>
-          <p className="text-sm text-muted-foreground">Publishing replaces this division&apos;s fixtures. You can edit until the first match starts.</p>
-          <DrawBuilder divisionId={d.id} teams={builderTeams} canvas={d.canvas} mode="edit" onDone={() => setEditing(false)} />
+          <p className="text-sm text-muted-foreground">Publishing replaces this draw&apos;s matches. You can edit until the first match starts.</p>
+          <DrawBoard divisionId={d.id} teams={boardTeams} canvas={d.canvas} mode="edit" onDone={() => setEditing(false)} />
         </section>
       ) : (
         <>
@@ -242,35 +285,27 @@ function DivisionPanel({ t, d }: { t: TournamentData; d: DivisionData }) {
               </Button>
             )}
           </div>
-          {tab === "fixtures" && <Fixtures d={d} />}
-          {tab === "draw" && <DrawBuilder key={JSON.stringify(d.canvas)} divisionId={d.id} teams={builderTeams} canvas={d.canvas} mode="view" />}
+          {tab === "draw" &&
+            (d.canvas ? (
+              <DrawBoard
+                key={JSON.stringify(d.canvas)}
+                divisionId={d.id}
+                teams={boardTeams}
+                canvas={d.canvas}
+                mode="live"
+                matches={d.matches}
+                slotLabels={d.slotLabels}
+                tables={d.tables}
+              />
+            ) : (
+              <Fixtures d={d} />
+            ))}
           {tab === "table" && <Tables d={d} teams={t.teams} />}
           {tab === "teams" && <TeamsList d={d} teams={t.teams} />}
           {tab === "stats" && <Leaderboards data={d.stats} emptyText="Stats appear once matches in this division are scored." />}
         </>
       )}
     </div>
-  );
-}
-
-// ─── Draw builder (draft) ───────────────────────────────────────────────────
-
-function DrawSetup({ d, teams }: { d: DivisionData; teams: TeamInfo[] }) {
-  return (
-    <section className="space-y-4" aria-label="Build the draw">
-      <div className="flex items-center gap-3">
-        <div className="grid size-12 shrink-0 place-items-center rounded-2xl bg-primary-soft text-primary-soft-foreground">
-          <Workflow className="size-6" />
-        </div>
-        <div>
-          <h3 className="text-lg font-bold">Build the draw</h3>
-          <p className="text-sm text-muted-foreground">
-            {plural(d.teams.length, "team")} in {d.name}. Drag teams into groups and matches, link winners to the next round, then publish.
-          </p>
-        </div>
-      </div>
-      <DrawBuilder divisionId={d.id} teams={teams} canvas={d.canvas} mode="draft" />
-    </section>
   );
 }
 

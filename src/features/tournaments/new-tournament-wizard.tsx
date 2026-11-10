@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, Check, Shield, Trophy, Users, Workflow } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Layers, Shield, Trophy, Users, Workflow } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -9,7 +9,7 @@ import { TeamBadge } from "@/components/team-badge";
 import { Button } from "@/components/ui/button";
 import { Card, EmptyState, FieldLabel, Input } from "@/components/ui/misc";
 import { Stepper, ToggleRow } from "@/components/ui/stepper";
-import { classificationKey, groupByClassification, todayIso } from "@/domain/classification";
+import { classificationKey, classificationLabel, groupByClassification, todayIso } from "@/domain/classification";
 import { defaultMatchRules, defaultMaxOversPerBowler } from "@/domain/defaults";
 import type { MatchRules } from "@/domain/types";
 import { call } from "@/lib/act";
@@ -17,7 +17,7 @@ import { cn, plural } from "@/lib/utils";
 import { createTournamentAction } from "@/server/actions";
 import type { TeamWithSquad } from "@/server/services/teams";
 
-const STEPS = ["Details", "Rules", "Teams", "Divisions"] as const;
+const STEPS = ["Details", "Rules", "Teams", "Draw"] as const;
 
 export function NewTournamentWizard({ teams }: { teams: TeamWithSquad[] }) {
   const router = useRouter();
@@ -29,6 +29,8 @@ export function NewTournamentWizard({ teams }: { teams: TeamWithSquad[] }) {
   const [rules, setRules] = useState<MatchRules>(defaultMatchRules(10, 11));
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  /** One draw with every team (default), or one draw per age group and category. */
+  const [oneDraw, setOneDraw] = useState(true);
 
   const chosen = teams.filter((t) => selected.includes(t.id));
   const buckets = useMemo(() => groupByClassification(chosen), [chosen]);
@@ -40,7 +42,20 @@ export function NewTournamentWizard({ teams }: { teams: TeamWithSquad[] }) {
       return next;
     });
 
-  const divisionErrors = buckets.map((b) => (b.teamIds.length < 2 ? "A division needs at least 2 teams. Add another team or leave this one out." : null));
+  const divisionErrors = oneDraw
+    ? []
+    : buckets.map((b) => (b.teamIds.length < 2 ? "A division needs at least 2 teams. Add another team or leave this one out." : null));
+  const single = buckets.length === 1 ? buckets[0] : null;
+  const divisions = oneDraw
+    ? [
+        {
+          name: single ? classificationLabel(single.category, single.ageGroup) : "All teams",
+          category: single?.category ?? ("open" as const),
+          ageGroup: single?.ageGroup ?? ("open" as const),
+          teamIds: chosen.map((t) => t.id),
+        },
+      ]
+    : buckets.map((b) => ({ name: b.name, category: b.category, ageGroup: b.ageGroup, teamIds: b.teamIds }));
 
   const canNext = [!!name.trim(), true, selected.length >= 2, divisionErrors.every((e) => !e)][step];
 
@@ -53,9 +68,9 @@ export function NewTournamentWizard({ teams }: { teams: TeamWithSquad[] }) {
         startDate: startDate || null,
         ageCutoffDate: cutoff || null,
         rules,
-        divisions: buckets.map((b) => ({ category: b.category, ageGroup: b.ageGroup, teamIds: b.teamIds })),
+        divisions,
       }),
-      { success: "Tournament created", description: "Next: build the draw for each division on its canvas." },
+      { success: "Tournament created", description: "Next: pair the teams on the draw board." },
     );
     setBusy(false);
     if (id) router.push(`/tournaments/${id}`);
@@ -219,38 +234,64 @@ export function NewTournamentWizard({ teams }: { teams: TeamWithSquad[] }) {
 
         {step === 3 && (
           <div className="space-y-6">
-            <p className="text-sm text-muted-foreground">
-              Your teams form <strong>{plural(buckets.length, "division")}</strong>. Each gets its own draw and table.
-            </p>
-            <div className="flex gap-3 rounded-2xl bg-primary-soft p-3 text-sm text-primary-soft-foreground">
-              <Workflow className="size-5 shrink-0" />
-              <p>
-                After you create the tournament, you build each division&apos;s draw yourself: drag teams into groups and matches on a canvas, and link
-                winners to the next round.
-              </p>
+            <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="How to draw">
+              {[
+                { on: true, icon: <Workflow />, title: "One draw for all teams", text: `All ${plural(chosen.length, "team")} on one board. You pair them however you like.` },
+                {
+                  on: false,
+                  icon: <Layers />,
+                  title: "A draw per age group",
+                  text: `${plural(buckets.length, "separate draw")}, one for each age group and category.`,
+                },
+              ].map((o) => (
+                <button
+                  key={o.title}
+                  type="button"
+                  role="radio"
+                  aria-checked={oneDraw === o.on}
+                  onClick={() => setOneDraw(o.on)}
+                  className={cn(
+                    "relative flex gap-3 rounded-3xl border-2 p-4 text-left transition [&>svg]:size-6 [&>svg]:shrink-0",
+                    oneDraw === o.on ? "border-primary bg-primary-soft text-primary-soft-foreground" : "border-border bg-surface hover:border-primary/40",
+                  )}
+                >
+                  {o.icon}
+                  <span>
+                    <span className="block font-bold">{o.title}</span>
+                    <span className="mt-0.5 block text-sm opacity-80">{o.text}</span>
+                  </span>
+                  {oneDraw === o.on && (
+                    <span className="absolute top-2 right-2 grid size-5 place-items-center rounded-full bg-primary text-primary-foreground">
+                      <Check className="size-3.5" strokeWidth={3} />
+                    </span>
+                  )}
+                </button>
+              ))}
             </div>
-            {buckets.map((b, i) => {
-              return (
-                <div key={b.key} className="rounded-3xl border border-border p-4">
-                  <div className="mb-3 flex flex-wrap items-center gap-2">
-                    <Trophy className="size-5 text-primary" />
-                    <h3 className="font-bold">{b.name}</h3>
-                    <span className="text-sm text-muted-foreground">· {plural(b.teamIds.length, "team")}</span>
-                  </div>
-                  <div className="mb-3 flex flex-wrap gap-1.5">
-                    {b.teamIds.map((id) => {
-                      const t = teams.find((x) => x.id === id)!;
-                      return (
-                        <span key={id} className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted py-1 pr-3 pl-1 text-sm">
-                          <TeamBadge colour={t.colour} icon={t.icon} size="xs" /> {t.name}
-                        </span>
-                      );
-                    })}
-                  </div>
-                  {divisionErrors[i] && <p className="mt-3 text-sm font-medium text-accent">{divisionErrors[i]}</p>}
+            <p className="text-sm text-muted-foreground">
+              After you create the tournament, you build the draw on one board: pair teams into matches, give byes, and send winners on to the next round.
+              Later rounds fill in by themselves as you score the matches.
+            </p>
+            {(oneDraw ? [{ key: "all", name: divisions[0].name, teamIds: divisions[0].teamIds }] : buckets).map((b, i) => (
+              <div key={b.key} className="rounded-3xl border border-border p-4">
+                <div className="mb-3 flex flex-wrap items-center gap-2">
+                  <Trophy className="size-5 text-primary" />
+                  <h3 className="font-bold">{b.name}</h3>
+                  <span className="text-sm text-muted-foreground">· {plural(b.teamIds.length, "team")}</span>
                 </div>
-              );
-            })}
+                <div className="flex flex-wrap gap-1.5">
+                  {b.teamIds.map((id) => {
+                    const t = teams.find((x) => x.id === id)!;
+                    return (
+                      <span key={id} className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted py-1 pr-3 pl-1 text-sm">
+                        <TeamBadge colour={t.colour} icon={t.icon} size="xs" /> {t.name}
+                      </span>
+                    );
+                  })}
+                </div>
+                {divisionErrors[i] && <p className="mt-3 text-sm font-medium text-accent">{divisionErrors[i]}</p>}
+              </div>
+            ))}
           </div>
         )}
       </Card>

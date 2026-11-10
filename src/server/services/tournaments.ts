@@ -5,6 +5,7 @@ import {
   divisionTeams,
   divisions,
   matches,
+  teams,
   tournaments,
   type DivisionRow,
   type MatchRow,
@@ -12,6 +13,7 @@ import {
 } from "@/db/schema";
 import { classificationLabel } from "@/domain/classification";
 import { DEFAULT_POINTS, defaultMaxOversPerBowler } from "@/domain/defaults";
+import { normalizeBoard } from "@/domain/draw-board";
 import { compileDraw, reconcileCanvas, type CompiledDraw, type DrawCanvas } from "@/domain/draw-canvas";
 import { pointsTable, type TableRow } from "@/domain/stats";
 import type { AgeGroupKey, MatchRules, PointsRules, TeamCategory } from "@/domain/types";
@@ -186,7 +188,7 @@ export async function publishDraw(divisionId: string, canvas: DrawCanvas): Promi
     assert(!(await divisionStarted(divisionId, tx)), "Matches have started: the draw is locked.");
     const dts = await tx.select().from(divisionTeams).where(eq(divisionTeams.divisionId, divisionId)).orderBy(asc(divisionTeams.seed));
     const teamIds = dts.map((d) => d.teamId);
-    const clean = reconcileCanvas(canvas, teamIds);
+    const clean = normalizeBoard(reconcileCanvas(canvas, teamIds));
     // Match boxes become matches with the same id, so ids must be real UUIDs.
     for (const n of clean.nodes) if (n.type === "match") assert(UUID.test(n.id), "The draw has an invalid match box. Delete it and add it again.");
 
@@ -246,6 +248,45 @@ export async function clearDraw(divisionId: string): Promise<void> {
     await tx.delete(matches).where(eq(matches.divisionId, divisionId));
     await tx.update(divisionTeams).set({ groupName: null }).where(eq(divisionTeams.divisionId, divisionId));
     await tx.update(divisions).set({ status: "draft" }).where(eq(divisions.id, divisionId));
+  });
+}
+
+/** The division name and classification for a set of teams: theirs if they share one, otherwise "All teams" (open). */
+export function combinedClassification(teams: { category: TeamCategory; ageGroup: AgeGroupKey }[]): { name: string; category: TeamCategory; ageGroup: AgeGroupKey } {
+  const cats = new Set(teams.map((t) => t.category));
+  const ages = new Set(teams.map((t) => t.ageGroup));
+  if (cats.size === 1 && ages.size === 1) {
+    const [category] = cats;
+    const [ageGroup] = ages;
+    return { name: classificationLabel(category, ageGroup), category, ageGroup };
+  }
+  return { name: "All teams", category: "open", ageGroup: "open" };
+}
+
+/**
+ * Merge every division of a tournament into one, so all teams share one draw.
+ * Allowed until a match starts; published fixtures and drawn canvases are dropped.
+ */
+export async function combineDivisions(tournamentId: string): Promise<void> {
+  await db.transaction(async (tx) => {
+    const divs = await tx.select().from(divisions).where(eq(divisions.tournamentId, tournamentId)).orderBy(asc(divisions.position)).for("update");
+    assert(divs.length > 0, "Tournament not found.");
+    if (divs.length === 1) return;
+    for (const d of divs) assert(!(await divisionStarted(d.id, tx)), "Matches have started: the divisions can't be combined.");
+    const ids = divs.map((d) => d.id);
+    const dts = await tx.select().from(divisionTeams).where(inArray(divisionTeams.divisionId, ids)).orderBy(asc(divisionTeams.seed));
+    const order = new Map(ids.map((id, i) => [id, i]));
+    const teamIds = [...new Set(dts.sort((a, b) => order.get(a.divisionId)! - order.get(b.divisionId)! || a.seed - b.seed).map((d) => d.teamId))];
+    const ts = await tx.select({ category: teams.category, ageGroup: teams.ageGroup }).from(teams).where(inArray(teams.id, teamIds));
+    const keep = divs[0];
+    await tx.delete(matches).where(inArray(matches.divisionId, ids));
+    await tx.delete(divisionTeams).where(inArray(divisionTeams.divisionId, ids));
+    await tx.delete(divisions).where(inArray(divisions.id, ids.slice(1)));
+    await tx.insert(divisionTeams).values(teamIds.map((teamId, seed) => ({ divisionId: keep.id, teamId, seed })));
+    await tx
+      .update(divisions)
+      .set({ ...combinedClassification(ts), drawCanvas: null, status: "draft", format: "knockout", groupCount: 0, qualifiersPerGroup: 0 })
+      .where(eq(divisions.id, keep.id));
   });
 }
 

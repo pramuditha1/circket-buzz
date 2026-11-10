@@ -102,7 +102,7 @@ erDiagram
 | `teams` | **`category`** (`male`/`female`/`open`) and **`age_group`** (`u11`…`u19`, `open`, `o40`), colour, icon, captain, keeper |
 | `team_players` | Squad membership with order. **Unique on `player_id`: a player belongs to at most one team** (migration `0001` cleans up older duplicates, keeping the earliest) |
 | `tournaments` | Default rules and points as JSON, `age_cutoff_date` |
-| `divisions` | One competition per classification, e.g. "U15 Girls", with its own format (league / knockout / groups), group settings and status |
+| `divisions` | One draw. By default a tournament has one division holding every team ("All teams"); optionally one per classification, e.g. "U15 Girls". Holds the derived format, the draw board (`draw_canvas`) and status |
 | `division_teams` | Teams in a division, seed, group name |
 | `matches` | Stage, round, teams or the *source* of each slot ("winner of semi-final 1"), rules snapshot, toss, playing XI, status, result |
 | `innings` | Target, status, crease state (striker, non-striker, bowler) |
@@ -111,7 +111,7 @@ erDiagram
 
 Design decisions:
 - **Event-sourced scoring.** Totals are never stored; scorecards, tables, NRR and leaderboards are derived from `balls`. Undo deletes the last row and restores the crease.
-- **Divisions come from classification.** Teams with the same age group and category are drawn together, so a girls U15 team is never drawn against boys or adults.
+- **One draw for all teams by default.** The wizard puts every team in one division and the user pairs them by hand. "A draw per age group" is still available, and a split tournament can be combined into one (`combineDivisions`) until a match starts. Eligibility is always checked against each team's own classification.
 - **One team per player** is a database constraint, checked again in `addToSquad` (friendly error) and in backup import (v1 files keep the first team; v2 files with duplicates are rejected; merge never moves a player).
 - **Archive instead of delete** for players and teams that appear in matches, so historical stats stay correct.
 - **UUID primary keys** (`gen_random_uuid()`), so rows can be exported and imported between databases without id clashes.
@@ -123,9 +123,11 @@ Design decisions:
 
 **Scoring a ball** (`recordBall`, one transaction): lock the match row → load innings and balls → validate (impossible combinations, free-hit and wide dismissal rules, bowler set) → insert the ball → derive the new innings state → update the crease (strike rotation, dismissed batter's end left empty, over change clears the bowler) → close the innings and, if it was the second, compute the result, update the match and **fill knockout slots** (`progressDivision`).
 
-**Draw** (manual). The user builds the draw on a React Flow canvas (`features/tournaments/draw-builder.tsx`). The canvas is stored as JSON in `divisions.draw_canvas` (team, group and match boxes, plus links). `domain/draw-canvas.ts` is pure: it validates connections live in the browser and compiles a canvas into fixtures.
+**Draw** (manual, one board). The draw board (`features/tournaments/draw-board.tsx`) shows every team, the matches they are paired into, and the rounds the winners move on to; after publishing, the same board shows live results. The board is stored as JSON in `divisions.draw_canvas` (team, group and match boxes, plus links).
+- `domain/draw-board.ts` (pure): tap-first edits (pair two teams, give a bye, fill/empty a slot, next round), auto-layout in columns (right-aligned by rounds to go, never left of a feeder) and automatic stage names (final, semi-final, quarter-final once the draw has a single last match). A **bye** is a team placed straight into a match after column 0.
+- `domain/draw-canvas.ts` (pure): the canvas model, connection rules, validation and compiling to fixtures.
 - `saveDrawDraft`: autosaves the canvas of a draft division (no fixtures).
-- `publishDraw` (one transaction): lock the division → refuse if any match has started → re-validate with `compileDraw` → replace the division's matches (match boxes keep their ids as match ids) → record group membership → store the derived format, group count and qualifiers → status `drawn`.
+- `publishDraw` (one transaction): lock the division → refuse if any match has started → normalise the board and re-validate with `compileDraw` → replace the division's matches (match boxes keep their ids as match ids) → record group membership → store the derived format, group count and qualifiers → status `drawn`.
 - `clearDraw` (unpublish): removes the fixtures and keeps the canvas as a draft.
 - `domain/draw-sketch.ts` builds canvases in code for the seed script and tests.
 
@@ -180,7 +182,7 @@ One JSON file (`schemaVersion: 2`) holds all tables. Restore validates the file 
 | ADR-2 | PostgreSQL local → cloud | IndexedDB, SQLite | Requested; identical engine locally and in the cloud |
 | ADR-3 | Drizzle ORM with SQL migrations | Prisma | Plain SQL migrations, one schema file, lighter in serverless |
 | ADR-4 | Event-sourced `balls` | Stored totals | Exact undo, no drift, all stats derivable |
-| ADR-5 | Divisions by classification | One bracket for all | Girls / age-group teams must not be drawn against others |
+| ADR-5 | One board for all teams by default, divisions by classification optional | Always split by classification | The organiser decides who plays whom; eligibility warnings still use each team's classification |
 | ADR-6 | Domain layer is pure | Logic in services/UI | Cricket rules are unit-tested without a database |
 | ADR-7 | Integration tests on a real Postgres | Mocking the ORM | Transactions, locks and constraints are what matter |
 | ADR-8 | Actions return `{ok,error}` | Throwing | Friendly messages survive production error redaction |

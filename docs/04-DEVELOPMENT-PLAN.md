@@ -12,6 +12,7 @@ Each phase is implemented, tested (unit tests, build, and a manual run), committ
 | **4. Scorecards + Table** | Full scorecard (batting, bowling, extras, FoW), match summary, points table with NRR, knockout progression | ✅ Done |
 | **5. Stats + Leaderboards** | Tournament and overall leaderboards (runs, HS, wickets, BBI, best fielder, SR, economy), player profiles | ✅ Done (CSV export and charts deferred) |
 | **2b. Manual draw canvas** | Replace the automatic draw with a drag-and-drop canvas (React Flow): teams → groups and matches, group places and winners/losers → later matches, live checks, autosaved draft, publish/edit/unpublish, read-only Draw tab | ✅ Done |
+| **2c. One draw board** | All teams on one board (no division tabs by default), tap to pair, byes, Next round, auto layout and stage names, the board doubles as the live bracket; combine split tournaments | ✅ Done |
 | **6. Cloud + Polish + Deploy** | Move to a cloud Postgres, Vercel deployment, backup reminders, CSV export, worm/Manhattan charts, accessibility pass | ⬜ Next |
 
 ---
@@ -117,6 +118,25 @@ The draw is now built by the user, not generated. Teams and players are still re
   - in edit mode, removing a link disables Publish and Discard keeps the fixtures;
   - at 390 px there is no horizontal overflow; dark mode works; no console errors.
 
+### Phase 2c: One draw board (2026-11-10)
+
+Feedback: two division tabs, each with its own diagram, made it hard to see and pair all the teams. Now:
+
+| Area | Where |
+|---|---|
+| Board edits (pair, bye, fill/empty slot, next round, groups), auto layout, stage names | `src/domain/draw-board.ts` |
+| One board for building and for live results (replaces the React Flow canvas and the Fixtures tab) | `src/features/tournaments/draw-board.tsx`, `tournament-view.tsx` |
+| Wizard: "One draw for all teams" (default) or "A draw per age group" | `new-tournament-wizard.tsx` |
+| `combineDivisions` + "Put all teams in one draw" banner | `src/server/services/tournaments.ts`, `actions.ts` |
+| Dates format the same on server and browser (fixed a hydration warning) | `src/lib/utils.ts` |
+
+**Removed:** `@xyflow/react`, `draw-builder.tsx`, the separate Fixtures/Bracket tab.
+
+**Verification**
+- Vitest: 45 tests. New: pairing, byes, next round filling bye slots first, stage names, loops and duplicate teams refused, slot choices, group places; combining divisions; a bye team meeting the scored winner in the final; combining refused after a start.
+- `npm run lint`, `tsc` and `npm run build` are clean.
+- Browser end-to-end (headless Chrome, throwaway database): combine the seeded 2-division tournament, pair 4 teams by tapping, give 2 byes, Next round twice (quarter-finals → semi-finals → final), empty and refill a slot through the picker, reload keeps the draft, publish, live board with 5 match links; scoring Quarter-final 1 put its winner into Semi-final 1 on the board; 390 px with no page overflow; no console errors.
+
 **Known gaps / next**
-- No auto-layout or "start from a template" button. Every draw is drawn from scratch (by design for now).
+- No "start from a template" button. Every draw is drawn from scratch (by design for now).
 - Divisions can't gain or lose teams after the tournament is created. The canvas already reconciles if that's added later.

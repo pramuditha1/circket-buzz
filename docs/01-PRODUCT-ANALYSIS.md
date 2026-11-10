@@ -76,7 +76,7 @@ It runs entirely in the browser. **There is no backend and no database server.**
 | F2 | Teams: name, short code, colour, badge icon, squad builder (tap to add players), captain and keeper | ✅ | | | |
 | F3 | Bulk add players by pasting a list of names | | ✅ | | |
 | F4 | Tournament wizard: overs stepper, players-per-side stepper, team picker (the format comes from the draw the user builds) | ✅ | | | |
-| F5 | Manual draw on a canvas: drag teams into groups (round robin, single/double) and matches, link group places and match winners/losers to the next round | ✅ | | | |
+| F5 | Manual draw on one board with every team: tap two teams to pair them, give byes, "Next round" sends winners on; optional round-robin groups; the same board shows live results | ✅ | | | |
 | F6 | ~~Animated draw reveal~~ replaced by the manual draw canvas (2026-11-10) | | | | |
 | F7 | Quick (friendly) match outside a tournament | | ✅ | | |
 | F8 | Toss with coin animation, bat/bowl choice, playing XI picker | ✅ | | | |
@@ -190,7 +190,9 @@ These are the rules the scoring engine must apply. They are configurable per tou
 - **Ranking order:** points, then NRR, then wins, then head-to-head.
 
 ### 7.7 Draw rules
-- **The draw is the user's decision.** There is no automatic or random draw. On a canvas the user places teams into **groups** and **matches**, and links each group's finishing places and each match's winner or loser to a later match slot.
+- **The draw is the user's decision.** There is no automatic or random draw. All of a tournament's teams are on **one board**: the user taps two teams to pair them in a match, gives a **bye** to any team (it goes straight into a round-2 match), and taps **Next round** to send the winners on (winners fill open slots next to bye teams first, then pair up). Any slot can also take a specific match's winner or loser, or a group place.
+- **Later rounds fill themselves.** When a match result is recorded, its winner (and loser, for a 3rd-place play-off) moves into the next match on the board.
+- **Stage names are automatic:** once the draw has one last match, it is the Final, the matches feeding it are Semi-finals, and so on.
 - **Groups** play a round robin (once or twice). The circle method gives balanced rounds. With an odd number of teams, a team gets a **bye** each round.
 - **Knockout matches** are single fixtures. A match's round is one after its deepest feeder (and after all group rounds). Winners and losers advance automatically along the links.
 - **Format** is derived: only matches → knockout; one group and no matches → league; anything else → groups + knockout.
@@ -199,9 +201,9 @@ These are the rules the scoring engine must apply. They are configurable per tou
 ### 7.9 Team classification and eligibility
 - Every team has an **age group** (Under 11, 13, 15, 17, 19, Open, Over 40) and a **category**
   (Boys / Girls / Mixed for youth, Men / Women / Open for adults).
-- **A division is one classification** ("U15 Girls", "Open Women", …). Choosing teams for a tournament splits
-  them into divisions automatically; each division has its own format, draw, table and leaderboards. A girls'
-  team is never drawn against boys or adults.
+- **One draw for all teams by default.** The organiser pairs the teams by hand, so the app doesn't split them.
+  "A draw per age group" is still an option in the wizard (one division per classification, each with its own
+  draw, table and leaderboards), and a split tournament can be combined into one draw until a match starts.
 - **Age rule:** "Under N" means *younger than N* on the tournament's **age cut-off date** (defaults to the start
   date). Over 40 means at least 40.
 - **Eligibility checks** (shown as warnings on the team page and the tournament):

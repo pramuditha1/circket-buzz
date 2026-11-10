@@ -34,7 +34,7 @@ export interface XY {
 
 export type TeamNode = { id: string; type: "team"; position: XY; data: { teamId: string } };
 export type GroupNode = { id: string; type: "group"; position: XY; data: { name: string } };
-export type MatchNode = { id: string; type: "match"; position: XY; data: { label?: string; stage: KnockoutStage } };
+export type MatchNode = { id: string; type: "match"; position: XY; data: { label?: string; stage: KnockoutStage; /** Board column the user put it in (layout hint). */ column?: number } };
 export type CanvasNode = TeamNode | GroupNode | MatchNode;
 
 export interface CanvasEdge {
@@ -379,8 +379,9 @@ export function matchLabels(canvas: DrawCanvas): Map<string, { label: string; ro
     depth.set(id, d);
     return d;
   };
+  // Number boxes the way they read on the board: left to right, then top to bottom.
   const ordered = [...matchNodes].sort(
-    (x, y) => depthOf(x.id, new Set()) - depthOf(y.id, new Set()) || x.position.y - y.position.y || x.position.x - y.position.x,
+    (x, y) => x.position.x - y.position.x || x.position.y - y.position.y || depthOf(x.id, new Set()) - depthOf(y.id, new Set()),
   );
   const stageCount = new Map<KnockoutStage, number>();
   for (const m of ordered) stageCount.set(m.data.stage, (stageCount.get(m.data.stage) ?? 0) + 1);

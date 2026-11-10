@@ -31,7 +31,9 @@ import {
   teamOfPlayer,
   toggleCaptain,
 } from "./teams";
-import { clearDraw, createTournament, divisionTables, getTournamentDetail, publishDraw, saveDrawDraft } from "./tournaments";
+import { clearDraw, combineDivisions, createTournament, divisionTables, getTournamentDetail, publishDraw, saveDrawDraft } from "./tournaments";
+import { addNextRound, giveBye, normalizeBoard, pairTeams } from "@/domain/draw-board";
+import { reconcileCanvas } from "@/domain/draw-canvas";
 
 setupTestDb();
 
@@ -228,6 +230,79 @@ describe("tournament draw", () => {
     await undoLastBall(semi.id);
     const fin2 = (await getTournamentDetail(t.id))!.matches.find((m) => m.id === final.id)!;
     expect([fin2.teamAId, fin2.teamBId]).not.toContain(semi.teamAId);
+  });
+});
+
+describe("one board for all teams", () => {
+  it("combines age-group divisions into one draw; a bye team waits in the final for the winner", async () => {
+    const mk = async (name: string, category: "male" | "female" | "open", ageGroup: "u15" | "open") => {
+      const tm = await createTeam({ name, category, ageGroup });
+      await createPlayersInSquad(tm.id, [`${name}a`, `${name}b`, `${name}c`]);
+      return tm.id;
+    };
+    const u15 = [await mk("Colts", "open", "u15"), await mk("Juniors", "open", "u15")];
+    const open = [await mk("Seniors", "open", "open")];
+    const t = await createTournament({
+      name: "Fest",
+      rules,
+      divisions: [
+        { category: "open", ageGroup: "u15", teamIds: u15 },
+        { category: "open", ageGroup: "open", teamIds: [...open, u15[0]] },
+      ],
+    });
+    expect((await getTournamentDetail(t.id))!.divisions).toHaveLength(2);
+    await combineDivisions(t.id);
+    const detail = (await getTournamentDetail(t.id))!;
+    expect(detail.divisions).toHaveLength(1);
+    const div = detail.divisions[0];
+    expect(div).toMatchObject({ name: "All teams", status: "draft", drawCanvas: null });
+    expect(div.teams.map((x) => x.teamId)).toEqual([...u15, ...open]);
+
+    // Colts v Juniors; Seniors get a bye straight into the final.
+    let c = normalizeBoard(reconcileCanvas(null, [...u15, ...open]));
+    c = pairTeams(c, u15[0], u15[1], randomUUID()).canvas;
+    c = giveBye(c, open[0], randomUUID).canvas;
+    c = addNextRound(c, randomUUID);
+    await publishDraw(div.id, c);
+    const ms = (await getTournamentDetail(t.id))!.matches;
+    const first = ms.find((m) => m.teamAId === u15[0])!;
+    const final = ms.find((m) => m.stage === "final")!;
+    expect(ms).toHaveLength(2);
+    expect(final.teamAId ?? final.teamBId).toBe(open[0]);
+
+    const xa = (await getTeam(u15[0]))!.playerIds;
+    const xb = (await getTeam(u15[1]))!.playerIds;
+    await startMatch(first.id, { tossWinnerId: u15[0], tossDecision: "bat", playingXi: { [u15[0]]: xa, [u15[1]]: xb } });
+    await expect(combineDivisions(t.id)).resolves.toBeUndefined(); // already one division: nothing to do
+    await setCrease(first.id, { strikerId: xa[0], nonStrikerId: xa[1], bowlerId: xb[0] });
+    await recordBall(first.id, runs(6));
+    for (let i = 0; i < 5; i++) await recordBall(first.id, dot);
+    await startSecondInnings(first.id);
+    await setCrease(first.id, { strikerId: xb[0], nonStrikerId: xb[1], bowlerId: xa[0] });
+    for (let i = 0; i < 6; i++) await recordBall(first.id, dot);
+    const fin = (await getTournamentDetail(t.id))!.matches.find((m) => m.id === final.id)!;
+    expect([fin.teamAId, fin.teamBId].sort()).toEqual([u15[0], open[0]].sort());
+  });
+
+  it("won't combine once a match has started", async () => {
+    const { a, b, pa, pb } = await twoTeams();
+    const c2 = await createTeam({ name: "Third", ageGroup: "u15" });
+    const d2 = await createTeam({ name: "Fourth", ageGroup: "u15" });
+    const t = await createTournament({
+      name: "Split",
+      rules,
+      divisions: [
+        { category: "open", ageGroup: "open", teamIds: [a.id, b.id] },
+        { category: "open", ageGroup: "u15", teamIds: [c2.id, d2.id] },
+      ],
+    });
+    const div = (await getTournamentDetail(t.id))!.divisions[0];
+    const s = sketch([a.id, b.id], randomUUID);
+    s.match("final", { team: a.id }, { team: b.id });
+    await publishDraw(div.id, s.canvas);
+    const m = (await getTournamentDetail(t.id))!.matches[0];
+    await startMatch(m.id, { tossWinnerId: a.id, tossDecision: "bat", playingXi: { [a.id]: pa.map((p) => p.id), [b.id]: pb.map((p) => p.id) } });
+    await expect(combineDivisions(t.id)).rejects.toThrow(/started/);
   });
 });
 
