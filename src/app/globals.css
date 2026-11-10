@@ -1,26 +1,139 @@
 @import "tailwindcss";
 
+/* Dark mode is driven by <html data-theme="dark"> (set before paint by an inline script). */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* ─── Design tokens ───────────────────────────────────────────────────────── */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f5f7f3;
+  --surface: #ffffff;
+  --surface-muted: #edf1ea;
+  --border: #dbe2d7;
+  --foreground: #13201a;
+  --muted-foreground: #56665d;
+
+  /* Pitch green */
+  --primary: #166534;
+  --primary-hover: #14532d;
+  --primary-foreground: #ffffff;
+  --primary-soft: #dcfce7;
+  --primary-soft-foreground: #14532d;
+
+  /* Leather-ball red */
+  --accent: #b91c1c;
+  --accent-soft: #fee2e2;
+  --accent-soft-foreground: #7f1d1d;
+
+  --warning: #b45309;
+  --warning-soft: #fef3c7;
+  --warning-soft-foreground: #78350f;
+
+  --ring: #16a34a;
+  --shadow-color: 150 20% 20%;
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --background: #0b110e;
+  --surface: #121a16;
+  --surface-muted: #1a251f;
+  --border: #27352d;
+  --foreground: #e7efe9;
+  --muted-foreground: #9fb2a6;
+
+  --primary: #22c55e;
+  --primary-hover: #4ade80;
+  --primary-foreground: #04230f;
+  --primary-soft: #12301f;
+  --primary-soft-foreground: #bbf7d0;
+
+  --accent: #f87171;
+  --accent-soft: #3a1414;
+  --accent-soft-foreground: #fecaca;
+
+  --warning: #fbbf24;
+  --warning-soft: #36270a;
+  --warning-soft-foreground: #fde68a;
+
+  --ring: #4ade80;
+  --shadow-color: 0 0% 0%;
+  color-scheme: dark;
 }
 
 @theme inline {
   --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-surface-muted: var(--surface-muted);
+  --color-border: var(--border);
   --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-soft: var(--primary-soft);
+  --color-primary-soft-foreground: var(--primary-soft-foreground);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-soft-foreground: var(--accent-soft-foreground);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-warning-soft-foreground: var(--warning-soft-foreground);
+  --color-ring: var(--ring);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@theme {
+  --animate-fade-in: fade-in 160ms ease-out;
+  --animate-pop-in: pop-in 200ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+  --animate-sheet-up: sheet-up 240ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  --animate-wiggle: wiggle 400ms ease-in-out;
+
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes pop-in {
+    /* Only scale: Tailwind v4 centres with the separate `translate` property. */
+    from { opacity: 0; transform: scale(0.96); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  @keyframes sheet-up {
+    from { transform: translateY(100%); }
+    to { transform: translateY(0); }
+  }
+  @keyframes wiggle {
+    0%, 100% { transform: rotate(0); }
+    25% { transform: rotate(-6deg); }
+    75% { transform: rotate(6deg); }
   }
 }
 
+/* ─── Base ────────────────────────────────────────────────────────────────── */
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.shadow-card {
+  box-shadow:
+    0 1px 2px hsl(var(--shadow-color) / 0.06),
+    0 4px 16px -4px hsl(var(--shadow-color) / 0.08);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
 }

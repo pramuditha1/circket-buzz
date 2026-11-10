@@ -1,9 +1,12 @@
 import type { NextConfig } from "next";
 
+// Crease is a fully client-side app: data lives in IndexedDB, so we ship a
+// static export (no server, free hosting on Vercel or any static host).
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
+  output: "export",
+  // `/teams/` → `teams/index.html`: works on any static host, not just Vercel.
+  trailingSlash: true,
+  images: { unoptimized: true },
   turbopack: {
     rules: {
       "*.css": {
