@@ -1,177 +1,163 @@
-import { TeamBadge } from "@/components/team-badge";
-import { ballLabel, deriveInnings, dismissalText, economy, oversText, strikeRate, type InningsSummary } from "@/domain/scoring";
-import { fmt } from "@/domain/stats";
+import type { PublicInnings, PublicMatch, PublicTeamRef } from "@/contracts/public";
+import { economy, strikeRate } from "@/domain/scoring";
+import { TeamLogo } from "@/features/public/ui/team-logo";
+import { fmtRate } from "@/features/public/ui/format";
 import { cn } from "@/lib/utils";
-import type { MatchView } from "@/server/services/matches";
 
-export function summarizeView(view: MatchView, inningsNo: number): InningsSummary | null {
-  const inn = view.innings.find((i) => i.number === inningsNo);
-  if (!inn) return null;
-  return deriveInnings(inn.balls, {
-    rules: view.match.rules,
-    target: inn.target,
-    oversLimit: inn.oversLimit,
-    battingXiSize: view.match.playingXi?.[inn.battingTeamId]?.length,
-  });
+export function teamById(m: PublicMatch, id: string | null | undefined): PublicTeamRef | null {
+  if (!id) return null;
+  return m.sides.find((s) => s.teamId === id)?.team ?? null;
 }
 
-export function teamOf(view: MatchView, id: string | null | undefined) {
-  if (id && view.teamA?.id === id) return view.teamA;
-  if (id && view.teamB?.id === id) return view.teamB;
-  return null;
+export function teamNameById(m: PublicMatch, id: string | null | undefined): string {
+  if (!id) return "Team";
+  const side = m.sides.find((s) => s.teamId === id);
+  return side?.team?.name ?? side?.label ?? "Team";
 }
 
-export function playerName(view: MatchView, id: string | null | undefined): string {
-  return (id && view.players[id]?.name) || "?";
-}
+const fmt1 = (n: number | null) => (n === null || !Number.isFinite(n) ? "–" : n.toFixed(1));
 
-/** Full scorecard for one innings: batting, extras, fall of wickets, bowling. */
-export function InningsScorecard({ view, inningsNo }: { view: MatchView; inningsNo: number }) {
-  const inn = view.innings.find((i) => i.number === inningsNo);
-  const s = summarizeView(view, inningsNo);
-  if (!inn || !s) return null;
-  const batTeam = teamOf(view, inn.battingTeamId);
-  const name = (id: string | null | undefined) => playerName(view, id);
-  const xi = view.match.playingXi?.[inn.battingTeamId] ?? [];
-  const didNotBat = xi.filter((id) => !s.batting.some((b) => b.playerId === id));
+/** Full scorecard for one innings: batting, extras, total, fall of wickets, bowling. */
+export function InningsScorecard({ m, inn }: { m: PublicMatch; inn: PublicInnings }) {
+  const team = teamById(m, inn.battingTeamId);
+  const xi = m.playingXi?.[inn.battingTeamId] ?? [];
+  const batted = new Set(inn.batting.map((b) => b.playerId));
+  const didNotBat = xi.filter((p) => !batted.has(p.id));
   const atCrease = new Set([inn.strikerId, inn.nonStrikerId]);
+  const live = inn.status === "live";
 
   return (
-    <section aria-label={`${batTeam?.name} innings`} className="overflow-hidden rounded-3xl border border-border bg-surface shadow-card">
+    <section aria-label={`${teamNameById(m, inn.battingTeamId)} batting`} className="overflow-hidden rounded-3xl border border-border bg-surface shadow-card">
       <header className="flex items-center gap-3 border-b border-border bg-surface-muted/60 px-4 py-3">
-        {batTeam && <TeamBadge colour={batTeam.colour} icon={batTeam.icon} size="sm" />}
-        <h3 className="min-w-0 flex-1 truncate text-lg font-bold">{batTeam?.name}</h3>
-        <p className="text-right">
-          <span className="text-2xl font-extrabold tabular-nums">
-            {s.runs}/{s.wickets}
+        <TeamLogo team={team} size="sm" />
+        <h3 className="min-w-0 flex-1 truncate text-base font-bold">{teamNameById(m, inn.battingTeamId)}</h3>
+        <p className="shrink-0 text-right">
+          <span className="text-xl font-extrabold tabular-nums">
+            {inn.runs}/{inn.wickets}
           </span>
-          <span className="ml-1.5 text-sm text-muted-foreground">({s.overs} ov)</span>
+          <span className="ml-1 text-sm text-muted-foreground">({inn.overs})</span>
         </p>
       </header>
 
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[30rem] text-sm">
-          <thead className="text-xs text-muted-foreground uppercase">
-            <tr>
-              <th className="px-4 py-2 text-left">Batter</th>
-              <th className="px-2 py-2 text-right">R</th>
-              <th className="px-2 py-2 text-right">B</th>
-              <th className="px-2 py-2 text-right">4s</th>
-              <th className="px-2 py-2 text-right">6s</th>
-              <th className="px-4 py-2 text-right">SR</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border">
-            {s.batting.map((b) => (
-              <tr key={b.playerId}>
-                <td className="px-4 py-2.5">
-                  <span className="block font-semibold">
-                    {name(b.playerId)}
-                    {atCrease.has(b.playerId) && inn.status === "live" && <span aria-label="at the crease"> *</span>}
+      <table className="w-full table-fixed text-sm">
+        <colgroup>
+          <col />
+          <col className="w-9" />
+          <col className="w-9" />
+          <col className="w-8" />
+          <col className="w-8" />
+          <col className="w-14" />
+        </colgroup>
+        <thead className="text-xs text-muted-foreground">
+          <tr>
+            <th className="py-2 pl-4 text-left font-semibold">Batter</th>
+            <th className="px-1.5 py-2 text-right font-semibold">R</th>
+            <th className="px-1.5 py-2 text-right font-semibold">B</th>
+            <th className="px-1.5 py-2 text-right font-semibold">4s</th>
+            <th className="px-1.5 py-2 text-right font-semibold">6s</th>
+            <th className="py-2 pr-4 pl-1.5 text-right font-semibold">SR</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border">
+          {inn.batting.map((b) => {
+            const here = live && atCrease.has(b.playerId);
+            return (
+              <tr key={b.playerId} className={cn(here && "bg-primary-soft/40")}>
+                <td className="max-w-0 py-2 pl-4">
+                  <span className="block truncate font-semibold">
+                    {b.name}
+                    {here && <span className="text-primary"> *</span>}
                   </span>
-                  <span className="block text-xs text-muted-foreground">{dismissalText(b.out, b.retiredHurt, name)}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{b.howOut}</span>
                 </td>
-                <td className="px-2 py-2.5 text-right text-base font-bold tabular-nums">{b.runs}</td>
-                <td className="px-2 py-2.5 text-right tabular-nums">{b.balls}</td>
-                <td className="px-2 py-2.5 text-right tabular-nums">{b.fours}</td>
-                <td className="px-2 py-2.5 text-right tabular-nums">{b.sixes}</td>
-                <td className="px-4 py-2.5 text-right tabular-nums">{fmt(strikeRate(b.runs, b.balls), 1)}</td>
+                <td className="px-1.5 py-2 text-right text-base font-bold tabular-nums">{b.runs}</td>
+                <td className="px-1.5 py-2 text-right tabular-nums">{b.balls}</td>
+                <td className="px-1.5 py-2 text-right tabular-nums">{b.fours}</td>
+                <td className="px-1.5 py-2 text-right tabular-nums">{b.sixes}</td>
+                <td className="py-2 pr-4 pl-1.5 text-right text-xs tabular-nums">{fmt1(strikeRate(b.runs, b.balls))}</td>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            );
+          })}
+        </tbody>
+      </table>
 
-      <dl className="space-y-1 border-t border-border px-4 py-3 text-sm">
+      <dl className="space-y-1.5 border-t border-border px-4 py-3 text-sm">
         <div className="flex justify-between gap-4">
           <dt className="text-muted-foreground">
             Extras{" "}
             <span className="text-xs">
-              (b {s.extras.byes}, lb {s.extras.legByes}, wd {s.extras.wides}, nb {s.extras.noBalls}
-              {s.extras.penalty > 0 ? `, pen ${s.extras.penalty}` : ""})
+              (wd {inn.extras.wides}, nb {inn.extras.noBalls}, b {inn.extras.byes}, lb {inn.extras.legByes}
+              {inn.extras.penalty > 0 ? `, pen ${inn.extras.penalty}` : ""})
             </span>
           </dt>
-          <dd className="font-semibold tabular-nums">{s.extras.total}</dd>
+          <dd className="font-semibold tabular-nums">{inn.extras.total}</dd>
         </div>
         <div className="flex justify-between gap-4 text-base font-bold">
           <dt>Total</dt>
           <dd className="tabular-nums">
-            {s.runs}/{s.wickets} <span className="text-sm font-medium text-muted-foreground">({s.overs} ov, RR {fmt(s.runRate, 2)})</span>
+            {inn.runs}/{inn.wickets}{" "}
+            <span className="text-sm font-medium text-muted-foreground">
+              ({inn.overs} ov, run rate {fmtRate(inn.runRate)})
+            </span>
           </dd>
         </div>
         {didNotBat.length > 0 && (
           <div className="pt-1 text-muted-foreground">
-            <dt className="inline font-medium">Did not bat: </dt>
-            <dd className="inline">{didNotBat.map((id) => name(id)).join(", ")}</dd>
+            <dt className="inline font-medium">{live ? "Yet to bat: " : "Did not bat: "}</dt>
+            <dd className="inline">{didNotBat.map((p) => p.name).join(", ")}</dd>
           </div>
         )}
       </dl>
 
-      {s.fallOfWickets.length > 0 && (
-        <p className="border-t border-border px-4 py-3 text-sm text-muted-foreground">
-          <strong className="font-semibold text-foreground">Fall of wickets: </strong>
-          {s.fallOfWickets.map((f) => `${f.wicket}-${f.runs} (${name(f.playerOutId)}, ${oversText(f.legalBalls)} ov)`).join(" · ")}
-        </p>
+      {inn.fallOfWickets.length > 0 && (
+        <div className="border-t border-border px-4 py-3 text-sm">
+          <p className="mb-1 font-semibold">Fall of wickets</p>
+          <p className="text-muted-foreground">
+            {inn.fallOfWickets.map((f) => `${f.wicket}-${f.runs} (${f.name}, ${f.overs})`).join(" · ")}
+          </p>
+        </div>
       )}
 
-      <div className="overflow-x-auto border-t border-border">
-        <table className="w-full min-w-[30rem] text-sm">
-          <thead className="text-xs text-muted-foreground uppercase">
+      {inn.bowling.length > 0 && (
+        <table className="w-full table-fixed border-t border-border text-sm">
+          <colgroup>
+            <col />
+            <col className="w-10" />
+            <col className="w-10" />
+            <col className="w-10" />
+            <col className="w-16" />
+          </colgroup>
+          <thead className="text-xs text-muted-foreground">
             <tr>
-              <th className="px-4 py-2 text-left">Bowler</th>
-              <th className="px-2 py-2 text-right">O</th>
-              <th className="px-2 py-2 text-right">M</th>
-              <th className="px-2 py-2 text-right">R</th>
-              <th className="px-2 py-2 text-right">W</th>
-              <th className="px-2 py-2 text-right">Econ</th>
-              <th className="px-4 py-2 text-right">Wd/Nb</th>
+              <th className="py-2 pl-4 text-left font-semibold">Bowler</th>
+              <th className="px-1.5 py-2 text-right font-semibold">O</th>
+              <th className="px-1.5 py-2 text-right font-semibold">R</th>
+              <th className="px-1.5 py-2 text-right font-semibold">W</th>
+              <th className="py-2 pr-4 pl-1.5 text-right font-semibold">Econ</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
-            {s.bowling.map((b) => (
-              <tr key={b.playerId}>
-                <td className="px-4 py-2.5 font-semibold">{name(b.playerId)}</td>
-                <td className="px-2 py-2.5 text-right tabular-nums">{oversText(b.legalBalls)}</td>
-                <td className="px-2 py-2.5 text-right tabular-nums">{b.maidens}</td>
-                <td className="px-2 py-2.5 text-right tabular-nums">{b.runs}</td>
-                <td className="px-2 py-2.5 text-right text-base font-bold tabular-nums">{b.wickets}</td>
-                <td className="px-2 py-2.5 text-right tabular-nums">{fmt(economy(b.runs, b.legalBalls), 2)}</td>
-                <td className="px-4 py-2.5 text-right tabular-nums">
-                  {b.wides}/{b.noBalls}
+            {inn.bowling.map((b) => (
+              <tr key={b.playerId} className={cn(live && inn.bowlerId === b.playerId && "bg-primary-soft/40")}>
+                <td className="max-w-0 py-2 pl-4">
+                  <span className="block truncate font-semibold">{b.name}</span>
+                  {(b.wides > 0 || b.noBalls > 0) && (
+                    <span className="block text-xs text-muted-foreground">
+                      {[b.wides ? `${b.wides} wide${b.wides === 1 ? "" : "s"}` : null, b.noBalls ? `${b.noBalls} no ball${b.noBalls === 1 ? "" : "s"}` : null]
+                        .filter(Boolean)
+                        .join(", ")}
+                    </span>
+                  )}
                 </td>
+                <td className="px-1.5 py-2 text-right tabular-nums">{b.overs}</td>
+                <td className="px-1.5 py-2 text-right tabular-nums">{b.runs}</td>
+                <td className="px-1.5 py-2 text-right text-base font-bold tabular-nums">{b.wickets}</td>
+                <td className="py-2 pr-4 pl-1.5 text-right text-xs tabular-nums">{fmtRate(economy(b.runs, b.legalBalls))}</td>
               </tr>
             ))}
           </tbody>
         </table>
-      </div>
-    </section>
-  );
-}
-
-/** A delivery chip: "4", "W", "wd", "nb2"… coloured by outcome. */
-export function BallChip({ ball, className }: { ball: Parameters<typeof ballLabel>[0]; className?: string }) {
-  const label = ballLabel(ball);
-  const wicket = !!ball.wicket && ball.wicket.kind !== "retired-hurt";
-  const extra = ball.extras.wides > 0 || ball.extras.noBalls > 0;
-  return (
-    <span
-      className={cn(
-        "grid size-9 shrink-0 place-items-center rounded-full text-sm font-bold tabular-nums",
-        wicket
-          ? "bg-accent text-white dark:text-black"
-          : ball.batRuns === 6
-            ? "bg-amber-400 text-amber-950"
-            : ball.batRuns === 4
-              ? "bg-primary text-primary-foreground"
-              : extra
-                ? "bg-warning-soft text-warning-soft-foreground"
-                : "bg-surface-muted text-foreground",
-        label.length > 3 && "w-auto min-w-9 rounded-full px-2",
-        className,
       )}
-      aria-label={wicket ? "wicket" : label}
-    >
-      {label}
-    </span>
+    </section>
   );
 }

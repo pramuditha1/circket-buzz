@@ -1,14 +1,21 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { MatchPage } from "@/features/matches/match-page";
-import { getMatchView } from "@/server/services/matches";
+import { matchTitle } from "@/features/public/ui/format";
+import { getSession } from "@/server/auth";
+import { loadPublicMatch } from "@/server/public/loaders";
 
-export const metadata: Metadata = { title: "Match" };
+type Props = { params: Promise<{ id: string }> };
 
-export default async function MatchRoute({ params }: PageProps<"/matches/[id]">) {
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
-  if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
-  const view = await getMatchView(id);
-  if (!view) notFound();
-  return <MatchPage view={view} />;
+  const m = await loadPublicMatch(id).catch(() => null);
+  return { title: m ? matchTitle(m) : "Match" };
+}
+
+export default async function MatchRoute({ params }: Props) {
+  const { id } = await params;
+  const [initial, session] = await Promise.all([loadPublicMatch(id), getSession()]);
+  if (!initial) notFound();
+  return <MatchPage initial={initial} isAdmin={!!session} />;
 }
