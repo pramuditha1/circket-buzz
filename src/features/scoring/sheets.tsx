@@ -139,7 +139,7 @@ export function OutSheet({ open, m, live, act, onClose, onRetire }: { open: bool
               </Tile>
             ))}
           </div>
-          <button type="button" onClick={() => { close(); onRetire(); }} className="mt-4 min-h-11 w-full text-center text-sm font-medium text-muted-foreground underline underline-offset-4">
+          <button type="button" onClick={() => { close(); onRetire(); }} className="mt-4 min-h-12 w-full text-center text-sm font-medium text-muted-foreground underline underline-offset-4">
             Retired (hurt or out)? Use Retire batter
           </button>
         </>

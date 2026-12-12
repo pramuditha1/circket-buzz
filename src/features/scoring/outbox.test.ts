@@ -114,6 +114,33 @@ describe("outbox", () => {
     expect(storage.map.has(storageKey("m1"))).toBe(false);
   });
 
+  it("with deferHydration, renders the server state first and loads stored balls on start()", async () => {
+    const m = liveMatch();
+    const storage = memStorage();
+    const offline = serverFetch(() => {
+      throw new TypeError("offline");
+    });
+    const first = createOutbox("m1", m, { fetch: offline, storage, retryDelays: [60_000] });
+    first.enqueue("ball", ball(4));
+    first.enqueue("ball", ball(6));
+    await first.flush();
+    first.dispose();
+
+    const fetch = serverFetch((req) => json({ ok: true, version: req.baseVersion + req.events.length, applied: req.events.map((e) => e.id) }));
+    const box = createOutbox("m1", m, { fetch, storage, deferHydration: true });
+    // Same as the server render: no phone-only balls yet, and nothing written over the stored copy.
+    expect(box.getSnapshot().pendingCount).toBe(0);
+    expect(box.getSnapshot().live.current?.summary.runs).toBe(0);
+    expect(storage.map.has(storageKey("m1"))).toBe(true);
+    box.start();
+    expect(box.getSnapshot().pendingCount).toBe(2);
+    expect(box.getSnapshot().live.current?.summary.runs).toBe(10);
+    await box.flush();
+    box.dispose();
+    expect(box.getSnapshot().status).toBe("saved");
+    expect(box.getSnapshot().view.version).toBe(m.version + 2);
+  });
+
   it("shows a conflict on 409 and drops pending only when the scorer accepts", async () => {
     const m = liveMatch();
     const server = { ...m, version: m.version + 5 };

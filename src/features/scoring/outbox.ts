@@ -58,6 +58,12 @@ export interface OutboxDeps {
   /** Retry delays (ms) after failures; the last one repeats. */
   retryDelays?: number[];
   random?: () => number;
+  /**
+   * Read the stored copy in start() instead of right away. The React hook uses this so the
+   * server render and the first client render match (no hydration error); the phone's unsent
+   * balls appear one frame later.
+   */
+  deferHydration?: boolean;
 }
 
 const RETRY = [1000, 2000, 4000, 8000, 15000];
@@ -95,16 +101,8 @@ export function createOutbox(matchId: string, initial: ScorerMatch, deps: Outbox
   let confirmed: ScorerMatch = initial;
   let pending: ScoringEvent[] = [];
   let pendingSince: number | null = null;
-  // The stored copy wins when it still has unsent events: the server skips any it already has
-  // (by id) and answers 409 if someone else scored meanwhile, so nothing is lost or doubled.
-  const stored = read();
-  if (stored && stored.pending.length > 0 && stored.confirmed.id === initial.id) {
-    confirmed = { ...initial, ...stored.confirmed, squads: initial.squads };
-    pending = stored.pending;
-    pendingSince = Date.parse(stored.pending[0].at) || now().getTime();
-  }
-
-  let status: SyncStatus = pending.length ? "saving" : "saved";
+  let status: SyncStatus = "saved";
+  let hydrated = false;
   let error: string | null = null;
   let conflict: OutboxSnapshot["conflict"] = null;
   let inflight: Promise<void> | null = null;
@@ -112,7 +110,24 @@ export function createOutbox(matchId: string, initial: ScorerMatch, deps: Outbox
   let timer: ReturnType<typeof setTimeout> | null = null;
   let started = false;
   const listeners = new Set<() => void>();
+  if (!deps.deferHydration) hydrate();
   let snapshot = compute();
+
+  /**
+   * The stored copy wins when it still has unsent events: the server skips any it already has
+   * (by id) and answers 409 if someone else scored meanwhile, so nothing is lost or doubled.
+   */
+  function hydrate() {
+    if (hydrated) return;
+    hydrated = true;
+    const stored = read();
+    if (stored && stored.pending.length > 0 && stored.confirmed.id === initial.id) {
+      confirmed = { ...initial, ...stored.confirmed, squads: initial.squads };
+      pending = stored.pending;
+      pendingSince = Date.parse(stored.pending[0].at) || now().getTime();
+      status = "saving";
+    }
+  }
 
   function read(): Stored | null {
     if (!storage) return null;
@@ -127,7 +142,8 @@ export function createOutbox(matchId: string, initial: ScorerMatch, deps: Outbox
   }
 
   function persist() {
-    if (!storage) return;
+    // Never overwrite the stored copy before it has been read.
+    if (!storage || !hydrated) return;
     try {
       if (pending.length === 0) storage.removeItem(key);
       else storage.setItem(key, JSON.stringify({ confirmed, pending } satisfies Stored));
@@ -336,6 +352,10 @@ export function createOutbox(matchId: string, initial: ScorerMatch, deps: Outbox
       return () => listeners.delete(fn);
     },
     enqueue(type, payload) {
+      if (!hydrated) {
+        hydrate();
+        snapshot = compute();
+      }
       if (status === "conflict") return { ok: false, error: "Someone else scored this match. Tap “Use the latest score” first." };
       const view = snapshot.view;
       const ev = { id: newClientId(), seq: view.version, type, at: now().toISOString(), payload } as ScoringEvent;
@@ -372,6 +392,10 @@ export function createOutbox(matchId: string, initial: ScorerMatch, deps: Outbox
     start() {
       if (started) return;
       started = true;
+      if (!hydrated) {
+        hydrate();
+        emit();
+      }
       if (typeof window !== "undefined") {
         window.addEventListener("online", onOnline);
         window.addEventListener("pagehide", onPageHide);
@@ -404,7 +428,7 @@ function safeLocalStorage(): Storage | null {
 
 /** React binding: one outbox per match, attached to the window while mounted. */
 export function useOutbox(matchId: string, initial: ScorerMatch, onError?: (message: string) => void): [OutboxSnapshot, Outbox] {
-  const [box] = useState(() => createOutbox(matchId, initial));
+  const [box] = useState(() => createOutbox(matchId, initial, { deferHydration: true }));
   useEffect(() => {
     box.setOnError(onError);
   }, [box, onError]);

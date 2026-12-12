@@ -58,7 +58,7 @@ export function TabBar<T extends string>({
           aria-selected={t.value === value}
           onClick={() => onChange(t.value)}
           className={cn(
-            "h-11 min-w-0 flex-1 shrink-0 rounded-xl px-3 text-[15px] font-semibold whitespace-nowrap transition",
+            "h-12 min-w-0 flex-1 shrink-0 rounded-xl px-3 text-[15px] font-semibold whitespace-nowrap transition",
             t.value === value ? "bg-surface text-foreground shadow-sm" : "text-muted-foreground",
           )}
         >

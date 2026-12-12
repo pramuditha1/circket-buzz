@@ -79,7 +79,7 @@ export function Scorer({ initial }: { initial: ScorerMatch }) {
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-background">
       <header className="flex items-center gap-2 border-b border-border bg-surface px-2 py-1.5">
-        <Link href="/admin" aria-label="Back to matches" className="grid size-11 shrink-0 place-items-center rounded-xl text-muted-foreground">
+        <Link href="/admin" aria-label="Back to matches" className="grid size-12 shrink-0 place-items-center rounded-xl text-muted-foreground">
           <ChevronLeft className="size-6" />
         </Link>
         <p className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</p>
@@ -215,7 +215,7 @@ function Pad({ m, live, act, onMore }: { m: ScorerMatch; live: LiveView; act: Ac
           <span className="flex-1">
             <strong>{nameOf(m, live.retireSuggested[0])}</strong> reached {m.rules.retireAtRuns} runs.
           </span>
-          <Button size="sm" variant="outline" onClick={() => act("retire", { playerId: live.retireSuggested[0], kind: "retired" }, "Retired")}>
+          <Button variant="outline" className="h-12" onClick={() => act("retire", { playerId: live.retireSuggested[0], kind: "retired" }, "Retired")}>
             Retire
           </Button>
         </div>
@@ -453,7 +453,7 @@ function AdjustForm({ m, live, act, onDone }: { m: ScorerMatch; live: LiveView; 
         <div>
           <Stepper label="Target (runs to win)" value={target} onChange={setTarget} min={1} max={999} />
           {suggested !== null && (
-            <button type="button" className="mt-2 min-h-11 text-sm font-medium text-primary underline underline-offset-4" onClick={() => setTarget(suggested)}>
+            <button type="button" className="mt-2 min-h-12 text-sm font-medium text-primary underline underline-offset-4" onClick={() => setTarget(suggested)}>
               Use the fair target for {overs} overs: {suggested}
             </button>
           )}

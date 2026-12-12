@@ -13,7 +13,7 @@ export function TeamPage({ data }: { data: PublicTeamPage }) {
   const sorted = [...matches].sort((a, b) => Number(isLiveStatus(b.status)) - Number(isLiveStatus(a.status)));
   return (
     <div className="mx-auto max-w-xl space-y-6">
-      <Link href="/teams" className="-ml-2 inline-flex min-h-11 items-center gap-1 rounded-xl px-2 text-sm font-medium text-muted-foreground">
+      <Link href="/teams" className="-ml-2 inline-flex min-h-12 items-center gap-1 rounded-xl px-2 text-sm font-medium text-muted-foreground">
         <ChevronLeft className="size-4" aria-hidden /> All teams
       </Link>
       {team.posterUrl ? (

@@ -95,7 +95,7 @@ export function HomeDashboard({
 
       {!isAdmin && (
         <p className="pt-4 text-center">
-          <Link href="/login" className="inline-flex min-h-11 items-center px-3 text-sm text-muted-foreground underline-offset-4 hover:underline">
+          <Link href="/login" className="inline-flex min-h-12 items-center px-3 text-sm text-muted-foreground underline-offset-4 hover:underline">
             Admin sign in
           </Link>
         </p>

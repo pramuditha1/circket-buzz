@@ -62,7 +62,7 @@ export function StatusChip({ snap, onClick }: { snap: OutboxSnapshot; onClick?: 
       type="button"
       onClick={onClick}
       aria-live="polite"
-      className={cn("inline-flex h-11 min-w-0 shrink items-center gap-1.5 rounded-full px-3 text-sm font-bold whitespace-nowrap", map.cls)}
+      className={cn("inline-flex h-12 min-w-0 shrink items-center gap-1.5 rounded-full px-3 text-sm font-bold whitespace-nowrap", map.cls)}
     >
       {map.icon}
       <span className="truncate">{map.text}</span>

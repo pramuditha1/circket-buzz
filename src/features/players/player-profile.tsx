@@ -25,7 +25,7 @@ export function PlayerProfile({ data }: { data: PublicPlayerPage }) {
   const f = stats.fielding;
   return (
     <div className="mx-auto max-w-xl space-y-6">
-      <Link href={team ? `/teams/${team.id}` : "/players"} className="-ml-2 inline-flex min-h-11 items-center gap-1 rounded-xl px-2 text-sm font-medium text-muted-foreground">
+      <Link href={team ? `/teams/${team.id}` : "/players"} className="-ml-2 inline-flex min-h-12 items-center gap-1 rounded-xl px-2 text-sm font-medium text-muted-foreground">
         <ChevronLeft className="size-4" aria-hidden /> {team?.name ?? "Players"}
       </Link>
       <header className="-mt-4 flex items-center gap-4">

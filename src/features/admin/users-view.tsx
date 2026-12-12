@@ -64,11 +64,11 @@ export function UsersView({ users, invites, me }: { users: AdminUserView[]; invi
               </div>
               {canManage && (
                 <div className="mt-2 grid grid-cols-2 gap-2">
-                  <Button variant="outline" onClick={() => setResetFor(u)} disabled={pending}>
+                  <Button variant="outline" className="h-12" onClick={() => setResetFor(u)} disabled={pending}>
                     <KeyRound className="size-4" />
                     New password
                   </Button>
-                  <Button variant="danger-soft" onClick={() => setRemoveFor(u)} disabled={pending}>
+                  <Button variant="danger-soft" className="h-12" onClick={() => setRemoveFor(u)} disabled={pending}>
                     <Trash2 className="size-4" />
                     Remove
                   </Button>

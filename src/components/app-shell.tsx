@@ -39,7 +39,7 @@ function isActive(pathname: string, href: string) {
 
 export function Logo({ compact }: { compact?: boolean }) {
   return (
-    <Link href="/" className="flex items-center gap-2.5 rounded-xl" aria-label="SR Cricket home">
+    <Link href="/" className="flex min-h-12 items-center gap-2.5 rounded-xl" aria-label="SR Cricket home">
       <span className="grid size-10 place-items-center rounded-xl bg-primary text-primary-foreground shadow-sm">
         <StumpsIcon size={22} strokeWidth={2.4} />
       </span>
@@ -124,18 +124,18 @@ export function AppShell({ children, isAdmin = false, username = null }: AppShel
       </aside>
 
       {/* Mobile header */}
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border bg-surface/90 px-4 py-2.5 backdrop-blur md:hidden">
+      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border bg-surface/90 px-4 py-2 backdrop-blur md:hidden">
         <Logo />
         {isAdmin && (
           <div className="flex gap-1">
             <Link
               href="/admin/account"
               aria-label="My account"
-              className="grid size-11 place-items-center rounded-xl text-muted-foreground hover:bg-surface-muted"
+              className="grid size-12 place-items-center rounded-xl text-muted-foreground hover:bg-surface-muted"
             >
               <UserCog className="size-5" />
             </Link>
-            <LogoutButton iconOnly className="grid size-11 place-items-center rounded-xl text-muted-foreground hover:bg-surface-muted" />
+            <LogoutButton iconOnly className="grid size-12 place-items-center rounded-xl text-muted-foreground hover:bg-surface-muted" />
           </div>
         )}
       </header>

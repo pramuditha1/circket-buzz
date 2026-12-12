@@ -33,7 +33,7 @@ export function Stepper({
           onClick={() => set(value - step)}
           disabled={value <= min}
           aria-label={`Decrease ${label}`}
-          className="grid size-11 place-items-center rounded-xl text-foreground transition hover:bg-surface-muted active:scale-95 disabled:opacity-30"
+          className="grid size-12 place-items-center rounded-xl text-foreground transition hover:bg-surface-muted active:scale-95 disabled:opacity-30"
         >
           <Minus className="size-5" />
         </button>
@@ -46,7 +46,7 @@ export function Stepper({
           onClick={() => set(value + step)}
           disabled={value >= max}
           aria-label={`Increase ${label}`}
-          className="grid size-11 place-items-center rounded-xl text-foreground transition hover:bg-surface-muted active:scale-95 disabled:opacity-30"
+          className="grid size-12 place-items-center rounded-xl text-foreground transition hover:bg-surface-muted active:scale-95 disabled:opacity-30"
         >
           <Plus className="size-5" />
         </button>

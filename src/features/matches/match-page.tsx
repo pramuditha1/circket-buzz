@@ -26,7 +26,7 @@ export function MatchPage({ initial, isAdmin }: { initial: PublicMatch; isAdmin:
     <div className={cn("mx-auto max-w-xl", isAdmin && "pb-20")}>
       <div className="mb-3 flex items-center gap-2 text-sm">
         {m.tournament ? (
-          <Link href={`/tournaments/${m.tournament.id}`} className="-ml-2 flex min-h-11 min-w-0 items-center gap-1 rounded-xl px-2 font-medium text-muted-foreground">
+          <Link href={`/tournaments/${m.tournament.id}`} className="-ml-2 flex min-h-12 min-w-0 items-center gap-1 rounded-xl px-2 font-medium text-muted-foreground">
             <ChevronLeft className="size-4 shrink-0" aria-hidden />
             <span className="truncate">{m.tournament.name}</span>
           </Link>

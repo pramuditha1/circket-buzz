@@ -106,7 +106,7 @@ export function SetupScreen({ m, act, onWalkover }: { m: ScorerMatch; act: Act; 
       </section>
 
       <p className="mt-6 text-center">
-        <button type="button" onClick={onWalkover} className="min-h-11 px-3 text-sm font-medium text-muted-foreground underline underline-offset-4">
+        <button type="button" onClick={onWalkover} className="min-h-12 px-3 text-sm font-medium text-muted-foreground underline underline-offset-4">
           A team didn&apos;t turn up? Give a walkover
         </button>
       </p>

@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarPlus, ChevronRight, Clock, Network, Plus, Settings2, Swords, Trash2, TriangleAlert, Users, X } from "lucide-react";
+import { CalendarPlus, Check, ChevronRight, Clock, Network, Plus, Settings2, Swords, Trash2, TriangleAlert, Users, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -147,6 +147,10 @@ export function TournamentManager({
 
   const onWarnings = (w: string[]) => setWarnings(w);
 
+  // A group's round-robin is complete when every pair of its teams already has a match.
+  const pairs = new Set(fixtures.filter((f) => f.sideA.teamId && f.sideB.teamId).map((f) => [f.sideA.teamId, f.sideB.teamId].sort().join("|")));
+  const groupDone = (ids: string[]) => ids.every((a, i) => ids.slice(i + 1).every((b) => pairs.has([a, b].sort().join("|"))));
+
   function createGroup(name: string) {
     run(() => createGroupMatchesAction(tournament.id, name), {
       success: (d) =>
@@ -212,12 +216,17 @@ export function TournamentManager({
                     );
                   })}
                 </div>
-                {g.teamIds.length >= 2 && (
-                  <Button variant="soft" className="h-12 w-full" disabled={pending} onClick={() => createGroup(g.name)}>
-                    <CalendarPlus className="size-4" />
-                    Create all Group {g.name} matches
-                  </Button>
-                )}
+                {g.teamIds.length >= 2 &&
+                  (groupDone(g.teamIds) ? (
+                    <p className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-primary-soft text-sm font-semibold text-primary-soft-foreground">
+                      <Check className="size-4" aria-hidden /> All Group {g.name} matches added
+                    </p>
+                  ) : (
+                    <Button variant="soft" className="h-12 w-full" disabled={pending} onClick={() => createGroup(g.name)}>
+                      <CalendarPlus className="size-4" />
+                      Create all Group {g.name} matches
+                    </Button>
+                  ))}
               </div>
             ))}
           </div>
@@ -291,7 +300,7 @@ export function TournamentManager({
                               <span className="w-4 shrink-0 text-xs text-muted-foreground">{i + 1}</span>
                               <TeamLogo team={t} size="xs" />
                               <span className="truncate font-medium">{t?.shortName || t?.name || "Team"}</span>
-                              {r.level && <Pill className="shrink-0">Level</Pill>}
+                              {r.level && r.played > 0 && <Pill className="shrink-0">Level</Pill>}
                             </span>
                           </td>
                           <td className="text-center">{r.played}</td>

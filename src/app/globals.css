@@ -196,3 +196,14 @@ body {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
+
+/* Bracket zoom buttons: finger-sized (≥ 48 px) for phones. */
+.react-flow .react-flow__controls-button {
+  width: 48px;
+  height: 48px;
+  padding: 12px;
+}
+.react-flow .react-flow__controls-button svg {
+  max-width: 18px;
+  max-height: 18px;
+}

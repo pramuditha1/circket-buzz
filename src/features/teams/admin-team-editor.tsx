@@ -121,7 +121,7 @@ export function AdminTeamEditor({ team, players, others }: { team: Team; players
       <SectionTitle
         action={
           ordered.length > 1 && (
-            <Button variant={reordering ? "primary" : "outline"} size="md" onClick={() => setReordering((r) => !r)}>
+            <Button variant={reordering ? "primary" : "outline"} size="md" className="h-12" onClick={() => setReordering((r) => !r)}>
               <ArrowUpDown className="size-4" />
               {reordering ? "Done" : "Change order"}
             </Button>
@@ -226,7 +226,7 @@ export function AdminTeamEditor({ team, players, others }: { team: Team; players
       )}
 
       <div className="mt-8 flex justify-center">
-        <Button variant="outline" onClick={() => setEditingTeam(true)}>
+        <Button variant="outline" className="h-12" onClick={() => setEditingTeam(true)}>
           <Pencil className="size-4" />
           Edit team name and colour
         </Button>
