@@ -33,14 +33,25 @@ export type AgeGroupKey = (typeof AGE_GROUP_KEYS)[number];
 export interface MatchRules {
   oversPerInnings: number;
   playersPerSide: number;
+  /**
+   * Max overs a bowler may bowl in (a part over counts, R-SCO-15).
+   * 0 = auto: ceil(overs ÷ 5) of the innings' (possibly reduced) overs limit (R-CFG-03/10).
+   */
   maxOversPerBowler: number;
   /** Penalty runs for a wide (usually 1). */
   wideRuns: number;
   /** Penalty runs for a no-ball (usually 1). */
   noBallRuns: number;
   freeHit: boolean;
-  /** Last batter may bat alone, so all-out = players wickets. */
+  /**
+   * Last batter may bat alone (R-CFG-07 / R-SCO-16), so all-out = playing-list size wickets.
+   * Read it through `lastBatterCanBat(rules)`, which also honours the `lastBatterCanBat` alias.
+   */
   lastManStands: boolean;
+  /** Alias of `lastManStands` (v2 name). When set it wins over `lastManStands`. */
+  lastBatterCanBat?: boolean;
+  /** Retire at N runs ("retired not out", kids rule R-CFG-08). null/undefined/0 = off. */
+  retireAtRuns?: number | null;
 }
 
 export interface PointsRules {
@@ -48,6 +59,9 @@ export interface PointsRules {
   tie: number;
   noResult: number;
   loss: number;
+  /** Walkover points (R-CFG-12). Default: `win` / `loss`. */
+  walkoverWin?: number;
+  walkoverLoss?: number;
 }
 
 // ─── Tournaments, divisions, matches ────────────────────────────────────────
@@ -58,25 +72,36 @@ export type TournamentFormat = (typeof TOURNAMENT_FORMATS)[number];
 export type TournamentStatus = "draft" | "live" | "completed";
 export type DivisionStatus = "draft" | "drawn" | "completed";
 
-export type MatchStage =
-  | "friendly"
-  | "league"
-  | "group"
-  | "round"
-  | "quarterfinal"
-  | "semifinal"
-  | "final";
+export type KnownMatchStage = "friendly" | "league" | "group" | "round" | "quarterfinal" | "semifinal" | "final";
+/** v2: a free label ("Group A", "Semi Final", …). Known v1 values kept for old UI code. */
+export type MatchStage = KnownMatchStage | (string & {});
 
+/** scheduled → live → innings-break → live → completed; walkover = completed with method "walkover"; * → abandoned. */
 export type MatchStatus = "scheduled" | "live" | "innings-break" | "completed" | "abandoned";
 
-/** Where a knockout slot's team comes from once earlier results are known. */
+/** @deprecated v1 draw board; v2 uses `SideSource` from `match-engine.ts`. */
 export type TeamSlotSource =
   | { kind: "match"; matchId: ID; outcome: "winner" | "loser" }
   | { kind: "group"; group: string; position: number };
 
 export type TossDecision = "bat" | "bowl";
 
-export type InningsEndReason = "overs" | "all-out" | "target" | "manual";
+/**
+ * Why an innings ended (R-SCO-31). "no-batters" = the remaining batters are retired and can't
+ * return (scorer confirms); it is treated as all out (NRR charges the full overs).
+ */
+export type InningsEndReason = "overs" | "all-out" | "target" | "manual" | "no-batters";
+
+/**
+ * How the result was reached:
+ * - normal: on the field (win by runs/wickets, or a tie);
+ * - super-over / decision: a tie settled by a super over or an admin decision (type stays "tie",
+ *   `winnerTeamId` = tie-break winner, R-RES-03/04/05);
+ * - walkover: one side didn't turn up, or the admin awarded the match (type "win"; win/loss
+ *   points, excluded from NRR, R-RES-06/08);
+ * - abandoned: no result (R-RES-06).
+ */
+export type ResultMethod = "normal" | "super-over" | "decision" | "walkover" | "abandoned";
 
 export interface MatchResult {
   type: "win" | "tie" | "no-result";
@@ -84,6 +109,13 @@ export interface MatchResult {
   winnerTeamId?: ID;
   byRuns?: number;
   byWickets?: number;
+  /** Win by wickets: legal balls left in the chase (R-RES-02). */
+  ballsLeft?: number;
+  /** The chase had a revised target (R-RES-07). */
+  revisedTarget?: boolean;
+  method?: ResultMethod;
+  /** Admin's note (tie decision, abandon, award). */
+  reason?: string;
   summary: string;
 }
 
@@ -108,6 +140,7 @@ export const DISMISSAL_KINDS = [
   "hit-wicket",
   "retired-hurt",
   "retired-out",
+  "retired-not-out",
   "obstructing",
   "timed-out",
 ] as const;
@@ -119,11 +152,31 @@ export interface Wicket {
   fielderId?: ID | null;
 }
 
-/** One delivery. Immutable once recorded; every total is derived from these. */
+/**
+ * Retirements are crease events, never deliveries (R-SCO-30): they live in the innings'
+ * `retirements` list, not in `balls`. "retired" = retired not out (retire at N, R-CFG-08) and
+ * "retired-hurt" are not wickets and the batter may return (R-SCO-14/29); "retired-out" is a
+ * wicket (R-SCO-23).
+ */
+export const RETIREMENT_KINDS = ["retired", "retired-hurt", "retired-out"] as const;
+export type RetirementKind = (typeof RETIREMENT_KINDS)[number];
+
+export interface RetirementEntry {
+  playerId: ID;
+  kind: RetirementKind;
+  /** Seq of the ball it happened after (0 = before the first ball). */
+  afterSeq: number;
+}
+
+/**
+ * One delivery. Immutable once recorded; every total is derived from these.
+ * striker / non-striker / bowler are the crease **before** the ball (undo restores them).
+ * The non-striker is null only when the last batter bats alone (R-SCO-16).
+ */
 export interface BallEvent {
   seq: number;
   strikerId: ID;
-  nonStrikerId: ID;
+  nonStrikerId: ID | null;
   bowlerId: ID;
   /** Runs credited to the striker. */
   batRuns: number;

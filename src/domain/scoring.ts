@@ -1,3 +1,4 @@
+import { bowlerOverLimit, lastBatterCanBat } from "./defaults";
 import type {
   BallEvent,
   DismissalKind,
@@ -5,11 +6,13 @@ import type {
   InningsEndReason,
   MatchResult,
   MatchRules,
+  RetirementEntry,
 } from "./types";
 
 /**
  * Scoring engine (event-sourced). Every number on a scorecard is derived from
- * the list of balls; nothing is stored as a running total.
+ * the list of balls; nothing is stored as a running total. Rule ids (R-…) and
+ * gap ids (G-…) refer to docs/v2/02-BUSINESS-RULES.md.
  */
 
 export const BALLS_PER_OVER = 6;
@@ -26,21 +29,30 @@ export const BOWLER_WICKETS: ReadonlySet<DismissalKind> = new Set([
 /** Dismissals that need a fielder. */
 export const NEEDS_FIELDER: ReadonlySet<DismissalKind> = new Set(["caught", "stumped", "run-out"]);
 
-/** Only these can dismiss a batter on a free hit. */
+/** R-SCO-25: no runs on these (only completed runs on a run out). */
+export const NO_RUNS_DISMISSALS: ReadonlySet<DismissalKind> = new Set(["bowled", "caught", "lbw", "stumped", "hit-wicket"]);
+
+/** Retirements: crease events (the innings' `retirements` list), never deliveries (R-SCO-30). */
+export const RETIREMENTS: ReadonlySet<DismissalKind> = new Set<DismissalKind>(["retired-hurt", "retired-out", "retired-not-out"]);
+
+/** Only these can dismiss a batter on a free hit (R-SCO-27). */
 export const FREE_HIT_DISMISSALS: ReadonlySet<DismissalKind> = new Set([
   "run-out",
   "obstructing",
   "retired-hurt",
   "retired-out",
+  "retired-not-out",
 ]);
 
-/** Possible off a wide. */
+/** Possible off a wide (R-SCO-20/21/22). */
 export const WIDE_DISMISSALS: ReadonlySet<DismissalKind> = new Set([
   "stumped",
+  "hit-wicket",
   "run-out",
   "obstructing",
   "retired-hurt",
   "retired-out",
+  "retired-not-out",
 ]);
 
 /** Possible off a no-ball. */
@@ -49,6 +61,17 @@ export const NO_BALL_DISMISSALS: ReadonlySet<DismissalKind> = new Set([
   "obstructing",
   "retired-hurt",
   "retired-out",
+  "retired-not-out",
+]);
+
+/** What the non-striker can be out to (R-SCO-26). */
+export const NON_STRIKER_DISMISSALS: ReadonlySet<DismissalKind> = new Set([
+  "run-out",
+  "obstructing",
+  "retired-hurt",
+  "retired-out",
+  "retired-not-out",
+  "timed-out",
 ]);
 
 export const DISMISSAL_LABELS: Record<DismissalKind, string> = {
@@ -60,6 +83,7 @@ export const DISMISSAL_LABELS: Record<DismissalKind, string> = {
   "hit-wicket": "Hit wicket",
   "retired-hurt": "Retired hurt",
   "retired-out": "Retired out",
+  "retired-not-out": "Retired not out",
   obstructing: "Obstructing",
   "timed-out": "Timed out",
 };
@@ -78,9 +102,11 @@ export function bowlerRuns(b: Pick<BallEvent, "batRuns" | "extras">): number {
   return b.batRuns + b.extras.wides + b.extras.noBalls;
 }
 
+/** Team wicket? Retired hurt and retired not out are not (R-SCO-24). */
 export function countsAsWicket(kind: DismissalKind | undefined | null): boolean {
-  return !!kind && kind !== "retired-hurt";
+  return !!kind && kind !== "retired-hurt" && kind !== "retired-not-out";
 }
+
 
 export function oversText(legalBalls: number): string {
   return `${Math.floor(legalBalls / BALLS_PER_OVER)}.${legalBalls % BALLS_PER_OVER}`;
@@ -110,8 +136,13 @@ export interface BatterCard {
   fours: number;
   sixes: number;
   dots: number;
-  out: null | { kind: DismissalKind; bowlerId: string; fielderId: string | null };
+  out: null | { kind: DismissalKind; bowlerId: string | null; fielderId: string | null };
+  /** Currently retired hurt (cleared when the batter returns, G-09). */
   retiredHurt: boolean;
+  /** Currently retired (hurt / not out) and not yet back at the crease. */
+  retired: "retired-hurt" | "retired-not-out" | null;
+  /** Retired at least once this innings (retire-at-N happens at most once, R-SCO-28). */
+  hasRetired: boolean;
 }
 
 export interface BowlerCard {
@@ -126,6 +157,8 @@ export interface BowlerCard {
   noBalls: number;
   fours: number;
   sixes: number;
+  /** Distinct overs this bowler bowled in (a part over counts, R-SCO-15). */
+  overCount: number;
 }
 
 export interface FallOfWicket {
@@ -141,6 +174,12 @@ export interface InningsContext {
   oversLimit?: number | null;
   /** Number of players in the batting XI (all-out happens one before this). */
   battingXiSize?: number;
+  /** Override of the wickets that end the innings (super over: 2). */
+  maxWickets?: number | null;
+  /** Players at the crease now: a retired batter listed here has returned (G-09). */
+  atCrease?: (string | null | undefined)[];
+  /** Retirements (crease events, R-SCO-30): no ball, no ball faced, no bowler figures. */
+  retirements?: readonly RetirementEntry[];
 }
 
 export interface InningsSummary {
@@ -153,12 +192,16 @@ export interface InningsSummary {
   bowling: BowlerCard[];
   fallOfWickets: FallOfWicket[];
   partnership: { runs: number; balls: number };
-  /** Balls of the over in progress (empty right after an over ends). */
+  /** Deliveries of the over in progress (empty right after an over ends). */
   thisOver: BallEvent[];
-  /** Balls of the previous completed over. */
+  /** Deliveries of the previous completed over. */
   lastOver: BallEvent[];
-  /** Bowler of the most recently completed over (can't bowl the next one). */
+  /** Bowler who **finished** the previous over: can't bowl the next one (R-SCO-12/13). */
   lastOverBowlerId: string | null;
+  /** Bowlers who have bowled in the over in progress. */
+  currentOverBowlerIds: string[];
+  /** Batters currently retired (hurt / not out), in the order they retired (R-SCO-14). */
+  retiredBatterIds: string[];
   maxWickets: number;
   ballsLimit: number;
   isAllOut: boolean;
@@ -176,41 +219,83 @@ export interface InningsSummary {
 
 export function maxWicketsFor(rules: MatchRules, xiSize?: number): number {
   const players = xiSize && xiSize > 0 ? xiSize : rules.playersPerSide;
-  return Math.max(1, players - (rules.lastManStands ? 0 : 1));
+  return Math.max(1, players - (lastBatterCanBat(rules) ? 0 : 1));
+}
+
+interface OverAcc {
+  bowlerIds: string[];
+  lastBowlerId: string;
+  runs: number;
+  legal: number;
+  balls: BallEvent[];
 }
 
 export function deriveInnings(balls: BallEvent[], ctx: InningsContext): InningsSummary {
   const sorted = [...balls].sort((a, b) => a.seq - b.seq);
   const batting = new Map<string, BatterCard>();
   const bowling = new Map<string, BowlerCard>();
+  const bowlerOvers = new Map<string, Set<number>>();
   const extras: Extras = { wides: 0, noBalls: 0, byes: 0, legByes: 0, penalty: 0 };
   const fallOfWickets: FallOfWicket[] = [];
-  const overs = new Map<number, { bowlerId: string; runs: number; legal: number; balls: BallEvent[] }>();
+  const overs = new Map<number, OverAcc>();
+  let retiredOrder: string[] = [];
 
   let runs = 0;
   let wickets = 0;
   let legal = 0;
   let pRuns = 0;
   let pBalls = 0;
+  let lastDelivery: BallEvent | null = null;
 
   const bat = (id: string) => {
     let c = batting.get(id);
     if (!c) {
-      c = { playerId: id, order: batting.size + 1, runs: 0, balls: 0, fours: 0, sixes: 0, dots: 0, out: null, retiredHurt: false };
+      c = { playerId: id, order: batting.size + 1, runs: 0, balls: 0, fours: 0, sixes: 0, dots: 0, out: null, retiredHurt: false, retired: null, hasRetired: false };
       batting.set(id, c);
     }
     return c;
   };
+  // At the crease → no longer retired (G-09: a returning batter resumes their own score).
+  const present = (id: string | null | undefined) => {
+    if (!id) return;
+    const c = bat(id);
+    if (c.retired) {
+      c.retired = null;
+      c.retiredHurt = false;
+      retiredOrder = retiredOrder.filter((r) => r !== id);
+    }
+  };
   const bowl = (id: string) => {
     let c = bowling.get(id);
     if (!c) {
-      c = { playerId: id, order: bowling.size + 1, legalBalls: 0, runs: 0, wickets: 0, maidens: 0, dots: 0, wides: 0, noBalls: 0, fours: 0, sixes: 0 };
+      c = { playerId: id, order: bowling.size + 1, legalBalls: 0, runs: 0, wickets: 0, maidens: 0, dots: 0, wides: 0, noBalls: 0, fours: 0, sixes: 0, overCount: 0 };
       bowling.set(id, c);
     }
     return c;
   };
 
+  const retire = (r: RetirementEntry) => {
+    const card = bat(r.playerId);
+    card.hasRetired = true;
+    if (r.kind === "retired-out") {
+      wickets++;
+      card.out = { kind: "retired-out", bowlerId: null, fielderId: null };
+      fallOfWickets.push({ wicket: wickets, runs, legalBalls: legal, playerOutId: r.playerId });
+    } else {
+      card.retired = r.kind === "retired-hurt" ? "retired-hurt" : "retired-not-out";
+      card.retiredHurt = r.kind === "retired-hurt";
+      retiredOrder = [...retiredOrder.filter((id) => id !== r.playerId), r.playerId];
+    }
+    pRuns = 0;
+    pBalls = 0;
+  };
+  const pending = [...(ctx.retirements ?? [])].sort((a, b) => a.afterSeq - b.afterSeq);
+  let ri = 0;
+
   for (const b of sorted) {
+    while (ri < pending.length && pending[ri].afterSeq < b.seq) retire(pending[ri++]);
+    present(b.strikerId);
+    present(b.nonStrikerId);
     const legalBall = isLegal(b);
     const overIdx = Math.floor(legal / BALLS_PER_OVER);
     const total = ballRuns(b);
@@ -222,9 +307,8 @@ export function deriveInnings(balls: BallEvent[], ctx: InningsContext): InningsS
     extras.legByes += b.extras.legByes;
     extras.penalty += b.extras.penalty;
 
-    const striker = bat(b.strikerId);
-    bat(b.nonStrikerId);
     if (b.extras.wides === 0) {
+      const striker = bat(b.strikerId);
       striker.balls++;
       pBalls++;
       striker.runs += b.batRuns;
@@ -243,42 +327,55 @@ export function deriveInnings(balls: BallEvent[], ctx: InningsContext): InningsS
     if (b.batRuns === 4) bowler.fours++;
     if (b.batRuns === 6) bowler.sixes++;
 
-    const over = overs.get(overIdx) ?? { bowlerId: b.bowlerId, runs: 0, legal: 0, balls: [] };
+    const over = overs.get(overIdx) ?? { bowlerIds: [], lastBowlerId: b.bowlerId, runs: 0, legal: 0, balls: [] };
     over.runs += conceded;
     if (legalBall) over.legal++;
     over.balls.push(b);
+    if (!over.bowlerIds.includes(b.bowlerId)) over.bowlerIds.push(b.bowlerId);
+    over.lastBowlerId = b.bowlerId;
     overs.set(overIdx, over);
+    const set = bowlerOvers.get(b.bowlerId) ?? new Set<number>();
+    set.add(overIdx);
+    bowlerOvers.set(b.bowlerId, set);
 
     if (legalBall) legal++;
+    lastDelivery = b;
 
     if (b.wicket) {
+      const kind = b.wicket.kind;
       const outCard = bat(b.wicket.playerOutId);
-      if (b.wicket.kind === "retired-hurt") {
-        outCard.retiredHurt = true;
+      if (kind === "retired-hurt" || kind === "retired-not-out") {
+        // v1 data recorded retirements as balls; still read them (not a wicket).
+        outCard.retired = kind;
+        outCard.retiredHurt = kind === "retired-hurt";
+        outCard.hasRetired = true;
+        retiredOrder = [...retiredOrder.filter((r) => r !== outCard.playerId), outCard.playerId];
       } else {
         wickets++;
-        outCard.out = { kind: b.wicket.kind, bowlerId: b.bowlerId, fielderId: b.wicket.fielderId ?? null };
-        if (BOWLER_WICKETS.has(b.wicket.kind)) bowler.wickets++;
+        outCard.out = { kind, bowlerId: b.bowlerId, fielderId: b.wicket.fielderId ?? null };
+        if (BOWLER_WICKETS.has(kind)) bowler.wickets++;
         fallOfWickets.push({ wicket: wickets, runs, legalBalls: legal, playerOutId: b.wicket.playerOutId });
       }
       pRuns = 0;
       pBalls = 0;
     }
   }
+  while (ri < pending.length) retire(pending[ri++]);
+  for (const id of ctx.atCrease ?? []) if (id && batting.has(id)) present(id);
 
+  // A maiden needs one bowler for the whole over (no maiden for a split over, R-SCO-12).
   for (const o of overs.values()) {
-    if (o.legal === BALLS_PER_OVER && o.runs === 0) bowl(o.bowlerId).maidens++;
+    if (o.legal === BALLS_PER_OVER && o.runs === 0 && o.bowlerIds.length === 1) bowl(o.bowlerIds[0]).maidens++;
   }
+  for (const [id, set] of bowlerOvers) bowl(id).overCount = set.size;
 
   const currentIdx = Math.floor(legal / BALLS_PER_OVER);
-  const thisOver = overs.get(currentIdx)?.balls ?? [];
+  const current = overs.get(currentIdx);
   const lastOverData = overs.get(currentIdx - 1);
-  // The previous over's bowler is blocked only once that over is complete and no ball of the new over is bowled yet
-  // (once the new over starts, its own bowler is fixed anyway).
-  const lastOverBowlerId = lastOverData && lastOverData.legal === BALLS_PER_OVER ? lastOverData.bowlerId : null;
+  const lastOverBowlerId = lastOverData && lastOverData.legal >= BALLS_PER_OVER ? lastOverData.lastBowlerId : null;
 
   const ballsLimit = (ctx.oversLimit ?? ctx.rules.oversPerInnings) * BALLS_PER_OVER;
-  const maxWickets = maxWicketsFor(ctx.rules, ctx.battingXiSize);
+  const maxWickets = ctx.maxWickets && ctx.maxWickets > 0 ? ctx.maxWickets : maxWicketsFor(ctx.rules, ctx.battingXiSize);
   const target = ctx.target ?? null;
   const isAllOut = wickets >= maxWickets;
   const isOversDone = legal >= ballsLimit;
@@ -293,7 +390,7 @@ export function deriveInnings(balls: BallEvent[], ctx: InningsContext): InningsS
   const ballsRemaining = Math.max(0, ballsLimit - legal);
   const runsNeeded = target !== null ? Math.max(0, target - runs) : null;
 
-  const last = sorted[sorted.length - 1];
+  const last = lastDelivery as BallEvent | null;
   const nextBallIsFreeHit =
     !!ctx.rules.freeHit && !!last && (last.extras.noBalls > 0 || (!!last.freeHit && last.extras.wides > 0));
 
@@ -307,9 +404,11 @@ export function deriveInnings(balls: BallEvent[], ctx: InningsContext): InningsS
     bowling: [...bowling.values()].sort((a, b) => a.order - b.order),
     fallOfWickets,
     partnership: { runs: pRuns, balls: pBalls },
-    thisOver,
+    thisOver: current?.balls ?? [],
     lastOver: lastOverData?.balls ?? [],
     lastOverBowlerId,
+    currentOverBowlerIds: current?.bowlerIds ?? [],
+    retiredBatterIds: retiredOrder,
     maxWickets,
     ballsLimit,
     isAllOut,
@@ -326,6 +425,13 @@ export function deriveInnings(balls: BallEvent[], ctx: InningsContext): InningsS
   };
 }
 
+/** "Need 12 off 9 balls" (chase in progress), or null when there's no target. */
+export function chaseText(s: Pick<InningsSummary, "target" | "runsNeeded" | "ballsRemaining">): string | null {
+  if (s.target === null || s.runsNeeded === null) return null;
+  if (s.runsNeeded <= 0) return "Target reached";
+  return `Need ${s.runsNeeded} run${s.runsNeeded === 1 ? "" : "s"} off ${s.ballsRemaining} ball${s.ballsRemaining === 1 ? "" : "s"}`;
+}
+
 // ─── Crease progression ─────────────────────────────────────────────────────
 
 export interface Crease {
@@ -337,22 +443,28 @@ export interface Crease {
 /**
  * Who is where after a ball: odd runs swap ends, a dismissed batter's end is
  * left empty (null → the scorer picks the new batter), and the end of an over
- * swaps ends and clears the bowler (→ pick the next bowler).
+ * swaps ends and clears the bowler (→ pick the next bowler). A batter batting
+ * alone (no non-striker, R-SCO-16) never changes ends.
  */
-export function creaseAfterBall(ball: BallEvent, legalBallsAfter: number, rules: Pick<MatchRules, "wideRuns">): Crease & { overComplete: boolean } {
+export function creaseAfterBall(
+  ball: BallEvent,
+  legalBallsAfter: number,
+  rules: Pick<MatchRules, "wideRuns">,
+): Crease & { overComplete: boolean } {
   let s: string | null = ball.strikerId;
   let ns: string | null = ball.nonStrikerId;
+  const alone = !ball.nonStrikerId;
   const e = ball.extras;
+  const overComplete = isLegal(ball) && legalBallsAfter > 0 && legalBallsAfter % BALLS_PER_OVER === 0;
   const ranOnWide = e.wides > 0 ? Math.max(0, e.wides - rules.wideRuns) : 0;
   const ran = ball.batRuns + e.byes + e.legByes + ranOnWide;
-  if (ran % 2 === 1) [s, ns] = [ns, s];
+  if (!alone && ran % 2 === 1) [s, ns] = [ns, s];
   if (ball.wicket) {
     const out = ball.wicket.playerOutId;
     if (s === out) s = null;
     else if (ns === out) ns = null;
   }
-  const overComplete = isLegal(ball) && legalBallsAfter > 0 && legalBallsAfter % BALLS_PER_OVER === 0;
-  if (overComplete) [s, ns] = [ns, s];
+  if (overComplete && !alone) [s, ns] = [ns, s];
   return { strikerId: s, nonStrikerId: ns, bowlerId: overComplete ? null : ball.bowlerId, overComplete };
 }
 
@@ -364,9 +476,14 @@ export interface BallInput {
   wicket?: { kind: DismissalKind; playerOutId: string; fielderId?: string | null } | null;
 }
 
-export function validateBall(input: BallInput, crease: Crease, freeHit: boolean): string | null {
+export interface ValidateOptions {
+  /** The striker may bat alone (last batter, R-SCO-16): no non-striker needed. */
+  allowAlone?: boolean;
+}
+
+export function validateBall(input: BallInput, crease: Crease, freeHit: boolean, opts: ValidateOptions = {}): string | null {
   const e = input.extras;
-  if (!crease.strikerId || !crease.nonStrikerId) return "Pick both batters first.";
+  if (!crease.strikerId || (!crease.nonStrikerId && !opts.allowAlone)) return "Pick both batters first.";
   if (!crease.bowlerId) return "Pick a bowler first.";
   if (crease.strikerId === crease.nonStrikerId) return "Striker and non-striker must be different players.";
   const vals = [input.batRuns, e.wides, e.noBalls, e.byes, e.legByes, e.penalty];
@@ -377,12 +494,15 @@ export function validateBall(input: BallInput, crease: Crease, freeHit: boolean)
   if ((e.byes > 0 || e.legByes > 0) && input.batRuns > 0) return "Byes/leg-byes can't have runs off the bat.";
   const w = input.wicket;
   if (w) {
+    if (RETIREMENTS.has(w.kind)) return "A retirement isn't a delivery: use Retire.";
     if (w.playerOutId !== crease.strikerId && w.playerOutId !== crease.nonStrikerId) return "Only a batter at the crease can be out.";
-    if (w.playerOutId === crease.nonStrikerId && !["run-out", "obstructing", "retired-hurt", "retired-out", "timed-out"].includes(w.kind))
+    if (w.playerOutId === crease.nonStrikerId && !NON_STRIKER_DISMISSALS.has(w.kind))
       return "The non-striker can only be run out, retired or obstructing.";
     if (freeHit && !FREE_HIT_DISMISSALS.has(w.kind)) return "On a free hit the batter can only be run out.";
-    if (e.wides > 0 && !WIDE_DISMISSALS.has(w.kind)) return "Off a wide the batter can only be stumped or run out.";
+    if (e.wides > 0 && !WIDE_DISMISSALS.has(w.kind)) return "Off a wide the batter can only be stumped, hit wicket or run out.";
     if (e.noBalls > 0 && !NO_BALL_DISMISSALS.has(w.kind)) return "Off a no-ball the batter can only be run out.";
+    if (NO_RUNS_DISMISSALS.has(w.kind) && (input.batRuns > 0 || e.byes > 0 || e.legByes > 0))
+      return `No runs can be scored when the batter is ${DISMISSAL_LABELS[w.kind].toLowerCase()}.`;
     if (w.kind === "caught" && !w.fielderId) return "Who took the catch?";
     if (w.kind === "stumped" && !w.fielderId) return "Who was the keeper?";
   }
@@ -391,29 +511,79 @@ export function validateBall(input: BallInput, crease: Crease, freeHit: boolean)
 
 // ─── Result ─────────────────────────────────────────────────────────────────
 
-export function deriveResult(
-  first: { teamId: string; teamName: string; summary: InningsSummary },
-  second: { teamId: string; teamName: string; summary: InningsSummary },
-): MatchResult {
-  const r1 = first.summary.runs;
+export interface ResultSide {
+  teamId: string;
+  teamName: string;
+  summary: InningsSummary;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/**
+ * Result from the two innings (R-RES-01/02/03/07, G-04). The chase target is
+ * innings 2's target (revised or not), defaulting to innings-1 runs + 1:
+ * chasing side wins on runs ≥ target, tie on target − 1, else the side batting
+ * first wins by (target − 1 − runs).
+ */
+export function deriveResult(first: ResultSide, second: ResultSide): MatchResult {
   const s2 = second.summary;
-  if (s2.runs > r1) {
-    const byWickets = s2.maxWickets - s2.wickets;
+  const target = s2.target ?? first.summary.runs + 1;
+  const revisedTarget = s2.target !== null && s2.target !== first.summary.runs + 1;
+  const extra = revisedTarget ? { revisedTarget: true } : {};
+  if (s2.runs >= target) {
+    const byWickets = Math.max(0, s2.maxWickets - s2.wickets);
+    const ballsLeft = s2.ballsRemaining;
     return {
       type: "win",
       winnerTeamId: second.teamId,
       byWickets,
-      summary: `${second.teamName} won by ${byWickets} wicket${byWickets === 1 ? "" : "s"}`,
+      ballsLeft,
+      method: "normal",
+      ...extra,
+      summary: `${second.teamName} won by ${plural(byWickets, "wicket")}${ballsLeft > 0 ? ` (${plural(ballsLeft, "ball")} left)` : ""}`,
     };
   }
-  if (s2.runs === r1) return { type: "tie", summary: "Match tied" };
-  const byRuns = r1 - s2.runs;
+  if (s2.runs === target - 1) return { type: "tie", method: "normal", ...extra, summary: "Match tied" };
+  const byRuns = target - 1 - s2.runs;
   return {
     type: "win",
     winnerTeamId: first.teamId,
     byRuns,
-    summary: `${first.teamName} won by ${byRuns} run${byRuns === 1 ? "" : "s"}`,
+    method: "normal",
+    ...extra,
+    summary: `${first.teamName} won by ${plural(byRuns, "run")}${revisedTarget ? " (revised target)" : ""}`,
   };
+}
+
+/**
+ * A tie settled by a super over or an admin decision (R-RES-03/04/05): the type stays "tie",
+ * with the tie-break winner and method. "Match tied · Stars won the super over".
+ */
+export function decidedTieResult(
+  tie: MatchResult,
+  winner: { teamId: string; teamName: string },
+  method: "super-over" | "decision",
+  reason?: string | null,
+): MatchResult {
+  const how = method === "super-over" ? "won the super over" : reason ? `won (${reason})` : "won the tie-break";
+  return { ...tie, type: "tie", winnerTeamId: winner.teamId, method, ...(reason ? { reason } : {}), summary: `Match tied · ${winner.teamName} ${how}` };
+}
+
+/** R-RES-08 walkover ("Kings won (walkover)"), or R-RES-06 an awarded match when `reason` is given. */
+export function walkoverResult(winner: { teamId: string; teamName: string }, reason?: string | null): MatchResult {
+  return reason
+    ? { type: "win", method: "walkover", winnerTeamId: winner.teamId, reason, summary: `${winner.teamName} awarded the match (${reason})` }
+    : { type: "win", method: "walkover", winnerTeamId: winner.teamId, summary: `${winner.teamName} won (walkover)` };
+}
+
+/** R-RES-06: abandoned, no result. */
+export function abandonedResult(reason?: string | null): MatchResult {
+  return { type: "no-result", method: "abandoned", ...(reason ? { reason } : {}), summary: reason ? `No result (${reason})` : "No result (abandoned)" };
+}
+
+/** R-RES-07: suggested revised target = floor(R1 × O2 ÷ O1) + 1. */
+export function suggestRevisedTarget(firstRuns: number, firstOvers: number, secondOvers: number): number {
+  return Math.floor((firstRuns * secondOvers) / Math.max(1, firstOvers)) + 1;
 }
 
 // ─── Formatting helpers ─────────────────────────────────────────────────────
@@ -428,10 +598,13 @@ export function economy(runs: number, legalBalls: number): number | null {
 
 export function dismissalText(
   out: BatterCard["out"],
-  retiredHurt: boolean,
+  retired: boolean | BatterCard["retired"],
   name: (id: string | null | undefined) => string,
 ): string {
-  if (!out) return retiredHurt ? "retired hurt" : "not out";
+  if (!out) {
+    if (retired === "retired-not-out") return "retired not out";
+    return retired ? "retired hurt" : "not out";
+  }
   const b = name(out.bowlerId);
   const f = name(out.fielderId);
   switch (out.kind) {
@@ -458,15 +631,36 @@ export function dismissalText(
   }
 }
 
+export interface BlockedBowlerOptions {
+  /** "Allow extra over?" confirmed, or a super over: the per-bowler limit doesn't apply. */
+  ignoreQuota?: boolean;
+  /** Innings overs limit (for the auto per-bowler limit). Defaults to the summary's balls limit. */
+  oversLimit?: number | null;
+}
+
 /**
- * Bowlers who can't bowl the next over, with the reason: they bowled the
- * previous over, or have reached their over limit.
+ * Bowlers who can't bowl now, with the reason (R-SCO-12/13/15, G-05):
+ * - the bowler who **finished** the previous over (also for a mid-over replacement);
+ * - bowlers who already bowled in `limit` different overs (a part over counts).
+ * Works at an over break and mid-over (injury replacement).
  */
-export function blockedBowlers(summary: InningsSummary, rules: Pick<MatchRules, "maxOversPerBowler">): Map<string, string> {
+export function blockedBowlers(
+  summary: InningsSummary,
+  rules: Pick<MatchRules, "maxOversPerBowler"> & Partial<Pick<MatchRules, "oversPerInnings">>,
+  opts: BlockedBowlerOptions = {},
+): Map<string, string> {
   const blocked = new Map<string, string>();
-  const limit = rules.maxOversPerBowler * BALLS_PER_OVER;
-  for (const c of summary.bowling) if (c.legalBalls >= limit) blocked.set(c.playerId, `Bowled their ${rules.maxOversPerBowler} ${rules.maxOversPerBowler === 1 ? "over" : "overs"}`);
-  if (summary.legalBalls % BALLS_PER_OVER === 0 && summary.lastOverBowlerId && !blocked.has(summary.lastOverBowlerId))
-    blocked.set(summary.lastOverBowlerId, "Bowled the last over");
+  if (!opts.ignoreQuota) {
+    const limit = bowlerOverLimit(
+      { maxOversPerBowler: rules.maxOversPerBowler, oversPerInnings: rules.oversPerInnings ?? summary.ballsLimit / BALLS_PER_OVER },
+      opts.oversLimit ?? summary.ballsLimit / BALLS_PER_OVER,
+    );
+    for (const c of summary.bowling) {
+      // Mid-over, a bowler who already bowled in this over isn't starting a new one.
+      const used = c.overCount - (summary.currentOverBowlerIds.includes(c.playerId) ? 1 : 0);
+      if (used >= limit) blocked.set(c.playerId, `Bowled their ${plural(limit, "over")}`);
+    }
+  }
+  if (summary.lastOverBowlerId) blocked.set(summary.lastOverBowlerId, "Bowled the last over");
   return blocked;
 }

@@ -1,16 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { ageOn, classificationLabel, eligibilityIssues, groupByClassification } from "./classification";
-import { defaultMatchRules } from "./defaults";
+import { bowlerOverLimit, bowlingFeasibilityIssue, defaultMatchRules, lastBatterCanBat } from "./defaults";
 import { roundRobin } from "./draw";
 import { H, compileDraw, connect, connectionError, matchLabels, reconcileCanvas, teamNodeId, type DrawCanvas } from "./draw-canvas";
 import { addMatch, addNextRound, canAddNextRound, giveBye, pairTeams, addTeamToGroup, byeTeamIds, clearSlot, layoutBoard, normalizeBoard, placedTeamIds, removeNode, setSlot, slotChoices, stageFor } from "./draw-board";
 import { sketch } from "./draw-sketch";
 import {
   ballLabel,
+  blockedBowlers,
+  chaseText,
   creaseAfterBall,
   deriveInnings,
   deriveResult,
   dismissalText,
+  suggestRevisedTarget,
   validateBall,
   type BallInput,
 } from "./scoring";
@@ -24,7 +27,7 @@ function ball(p: Partial<Omit<BallEvent, "extras">> & { extras?: Partial<Extras>
   return {
     seq: ++seq,
     strikerId: p.strikerId ?? "A",
-    nonStrikerId: p.nonStrikerId ?? "B",
+    nonStrikerId: p.nonStrikerId === undefined ? "B" : p.nonStrikerId,
     bowlerId: p.bowlerId ?? "X",
     batRuns: p.batRuns ?? 0,
     extras: { ...NO_EXTRAS, ...p.extras },
@@ -485,5 +488,172 @@ describe("stats", () => {
     // A: 6 runs / 2 overs = 3.0; conceded 4 off 1 ball = 24.0 → NRR -21
     expect(a.nrr).toBeCloseTo(3 - 24);
     expect(t[0].teamId).toBe("A");
+  });
+});
+
+// ─── BA gaps (docs/v2/02-BUSINESS-RULES.md §3.6) ────────────────────────────
+
+describe("BA gaps in scoring", () => {
+  it("G-01/G-02: retirements are crease events — no ball, no ball faced, not a wicket (retired out is)", () => {
+    const balls = [ball({ batRuns: 4 }), ball({ strikerId: "C", batRuns: 1 })];
+    const s = deriveInnings(balls, {
+      rules,
+      retirements: [
+        { playerId: "A", kind: "retired", afterSeq: balls[0].seq },
+        { playerId: "C", kind: "retired-out", afterSeq: balls[1].seq },
+      ],
+    });
+    expect(s).toMatchObject({ legalBalls: 2, wickets: 1, runs: 5 });
+    const a = s.batting.find((c) => c.playerId === "A")!;
+    expect(a).toMatchObject({ runs: 4, balls: 1, out: null, retired: "retired-not-out", hasRetired: true });
+    expect(dismissalText(a.out, a.retired, (x) => x ?? "")).toBe("retired not out");
+    expect(s.retiredBatterIds).toEqual(["A"]);
+    expect(s.fallOfWickets.map((f) => f.playerOutId)).toEqual(["C"]);
+    expect(s.bowling[0]).toMatchObject({ legalBalls: 2, wickets: 0 });
+  });
+
+  it("G-09: a retired-hurt batter who returns is not shown as retired hurt", () => {
+    const b1 = ball({ batRuns: 2 });
+    const later = ball({ strikerId: "A", nonStrikerId: "C", batRuns: 1 });
+    const s = deriveInnings([b1, later], { rules, retirements: [{ playerId: "A", kind: "retired-hurt", afterSeq: b1.seq - 0 }] });
+    // A retired after ball 1 and is back at the crease for the next ball
+    const a = s.batting.find((c) => c.playerId === "A")!;
+    expect(a).toMatchObject({ runs: 3, retiredHurt: false, retired: null, hasRetired: true });
+    expect(dismissalText(a.out, a.retiredHurt, (x) => x ?? "")).toBe("not out");
+    const stillOut = deriveInnings([b1], { rules, retirements: [{ playerId: "A", kind: "retired-hurt", afterSeq: b1.seq }] });
+    expect(stillOut.batting.find((c) => c.playerId === "A")!.retiredHurt).toBe(true);
+    const backNow = deriveInnings([b1], { rules, retirements: [{ playerId: "A", kind: "retired-hurt", afterSeq: b1.seq }], atCrease: ["A", "B"] });
+    expect(backNow.batting.find((c) => c.playerId === "A")!.retiredHurt).toBe(false);
+  });
+
+  it("G-03: a batter alone never changes ends; all out = playing-list size with the rule on", () => {
+    const alone = ball({ nonStrikerId: null, batRuns: 1 });
+    expect(creaseAfterBall(alone, 6, rules)).toMatchObject({ strikerId: "A", nonStrikerId: null, overComplete: true, bowlerId: null });
+    expect(validateBall({ batRuns: 0, extras: NO_EXTRAS }, { strikerId: "A", nonStrikerId: null, bowlerId: "X" }, false)).toMatch(/both batters/);
+    expect(validateBall({ batRuns: 0, extras: NO_EXTRAS }, { strikerId: "A", nonStrikerId: null, bowlerId: "X" }, false, { allowAlone: true })).toBeNull();
+    const lms = { ...rules, lastManStands: true };
+    expect(deriveInnings([], { rules: lms, battingXiSize: 6 }).maxWickets).toBe(6);
+    expect(deriveInnings([], { rules, battingXiSize: 6 }).maxWickets).toBe(5);
+    expect(lastBatterCanBat({ lastManStands: false, lastBatterCanBat: true })).toBe(true);
+  });
+
+  it("G-04: revised target decides the result; win by wickets shows balls left", () => {
+    const first = deriveInnings(Array.from({ length: 6 }, () => ball({ batRuns: 10 })), { rules }); // 60
+    const chase = (runs: number, target: number) =>
+      deriveInnings([ball({ strikerId: "K", nonStrikerId: "L", batRuns: runs })], { rules, target, oversLimit: 1 });
+    const lions = { teamId: "t1", teamName: "Stars", summary: first };
+    expect(suggestRevisedTarget(60, 6, 4)).toBe(41);
+    expect(deriveResult(lions, { teamId: "t2", teamName: "Kings", summary: chase(44, 45) })).toMatchObject({ type: "tie", revisedTarget: true });
+    expect(deriveResult(lions, { teamId: "t2", teamName: "Kings", summary: chase(43, 45) })).toMatchObject({
+      winnerTeamId: "t1",
+      byRuns: 1,
+      summary: "Stars won by 1 run (revised target)",
+    });
+    expect(deriveResult(lions, { teamId: "t2", teamName: "Kings", summary: chase(45, 45) })).toMatchObject({
+      winnerTeamId: "t2",
+      byWickets: 5,
+      ballsLeft: 5,
+      summary: "Kings won by 5 wickets (5 balls left)",
+    });
+    expect(chaseText(chase(40, 45))).toBe("Need 5 runs off 5 balls");
+  });
+
+  it("G-05: the bowler who finishes a split over is blocked; no maiden; limit counts overs bowled in", () => {
+    const over = [
+      ...Array.from({ length: 3 }, () => ball({ bowlerId: "X" })),
+      ...Array.from({ length: 3 }, () => ball({ bowlerId: "Y" })),
+    ];
+    const s = deriveInnings(over, { rules });
+    expect(s.lastOverBowlerId).toBe("Y");
+    expect(s.bowling.map((b) => [b.playerId, b.legalBalls, b.maidens, b.overCount])).toEqual([
+      ["X", 3, 0, 1],
+      ["Y", 3, 0, 1],
+    ]);
+    const blocked = blockedBowlers(s, { maxOversPerBowler: 1 });
+    expect(Object.fromEntries(blocked)).toEqual({ X: "Bowled their 1 over", Y: "Bowled the last over" });
+    // mid-over in over 2: last over's finisher is still blocked for a replacement
+    const mid = deriveInnings([...over, ball({ bowlerId: "Z" })], { rules });
+    expect(blockedBowlers(mid, { maxOversPerBowler: 2 }).get("Y")).toBe("Bowled the last over");
+    expect(blockedBowlers(mid, { maxOversPerBowler: 2 }).has("Z")).toBe(false);
+  });
+
+  it("G-10: no runs on bowled/caught/lbw/stumped/hit wicket; hit wicket possible off a wide", () => {
+    const crease = { strikerId: "A", nonStrikerId: "B", bowlerId: "X" };
+    expect(validateBall({ batRuns: 6, extras: NO_EXTRAS, wicket: { kind: "bowled", playerOutId: "A" } }, crease, false)).toMatch(/No runs/);
+    expect(validateBall({ batRuns: 0, extras: { ...NO_EXTRAS, byes: 1 }, wicket: { kind: "stumped", playerOutId: "A", fielderId: "K" } }, crease, false)).toMatch(/No runs/);
+    expect(validateBall({ batRuns: 0, extras: { ...NO_EXTRAS, wides: 1 }, wicket: { kind: "hit-wicket", playerOutId: "A" } }, crease, false)).toBeNull();
+    expect(validateBall({ batRuns: 1, extras: NO_EXTRAS, wicket: { kind: "run-out", playerOutId: "B" } }, crease, false)).toBeNull();
+  });
+
+  it("G-12: family defaults; auto bowler limit follows the overs", () => {
+    const d = defaultMatchRules();
+    expect(d).toMatchObject({ oversPerInnings: 6, playersPerSide: 8, maxOversPerBowler: 2, lastManStands: false, retireAtRuns: null });
+    expect(bowlerOverLimit({ maxOversPerBowler: 0, oversPerInnings: 6 }, 4)).toBe(1);
+    expect(bowlerOverLimit({ maxOversPerBowler: 3, oversPerInnings: 6 }, 4)).toBe(3);
+    expect(bowlingFeasibilityIssue({ maxOversPerBowler: 1, oversPerInnings: 6, playersPerSide: 5 })).toBe("Not enough bowlers for 6 overs");
+    expect(bowlingFeasibilityIssue(d)).toBeNull();
+  });
+});
+
+describe("BA gaps in stats and table", () => {
+  const pts = { win: 2, tie: 1, noResult: 1, loss: 0 };
+  function played(id: string, a: string, b: string, aRuns: number, bRuns: number, extra: Partial<MatchData> = {}): MatchData {
+    const i1 = [ball({ strikerId: `${a}1`, nonStrikerId: `${a}2`, bowlerId: `${b}1`, batRuns: aRuns })];
+    const i2 = [ball({ strikerId: `${b}1`, nonStrikerId: `${b}2`, bowlerId: `${a}1`, batRuns: bRuns })];
+    const s1 = deriveInnings(i1, { rules });
+    const s2 = deriveInnings(i2, { rules, target: aRuns + 1 });
+    return {
+      id,
+      status: "completed",
+      rules,
+      teamAId: a,
+      teamBId: b,
+      playingXi: null,
+      result: deriveResult({ teamId: a, teamName: a, summary: s1 }, { teamId: b, teamName: b, summary: s2 }),
+      innings: [
+        { number: 1, battingTeamId: a, bowlingTeamId: b, target: null, oversLimit: null, balls: i1 },
+        { number: 2, battingTeamId: b, bowlingTeamId: a, target: aRuns + 1, oversLimit: null, balls: i2 },
+      ],
+      ...extra,
+    };
+  }
+
+  it("G-07: super-over innings (3/4) are excluded from player stats and NRR", () => {
+    const m = played("m1", "A", "B", 6, 4);
+    const so = { number: 3, battingTeamId: "B", bowlingTeamId: "A", target: null, oversLimit: 1, balls: [ball({ strikerId: "B1", nonStrikerId: "B2", bowlerId: "A1", batRuns: 6 })] };
+    const withSo = { ...m, innings: [...m.innings, so] };
+    const stats = aggregatePlayerStats([withSo]);
+    expect(stats.get("B1")!.batting.runs).toBe(4);
+    expect(pointsTable(["A", "B"], [withSo], pts)).toEqual(pointsTable(["A", "B"], [m], pts));
+  });
+
+  it("G-11: most fours board; short-format minimums for strike rate and economy", () => {
+    const balls: BallEvent[] = [
+      ...Array.from({ length: 10 }, () => ball({ strikerId: "p1", nonStrikerId: "p2", bowlerId: "q1", batRuns: 4 })),
+      ...Array.from({ length: 6 }, () => ball({ strikerId: "p2", nonStrikerId: "p1", bowlerId: "q2", batRuns: 1 })),
+    ];
+    const m: MatchData = { id: "m", status: "live", rules, teamAId: "P", teamBId: "Q", playingXi: null, result: null, innings: [{ number: 1, battingTeamId: "P", bowlingTeamId: "Q", target: null, oversLimit: null, balls }] };
+    const stats = [...aggregatePlayerStats([m]).values()];
+    expect(leaderboard(stats, "fours")[0]).toMatchObject({ playerId: "p1", value: 10 });
+    expect(leaderboard(stats, "strikeRate").map((e) => e.playerId)).toEqual(["p1"]); // p2 faced 6 < 10
+    expect(leaderboard(stats, "economy").map((e) => e.playerId)).toEqual(["q2", "q1"]); // both ≥ 6 legal balls
+  });
+
+  it("G-13: head-to-head then name breaks ties; level rows are flagged; no-batters end is charged full overs", () => {
+    // A beat B, B beat C, C beat A with identical margins → points, NRR and wins all level.
+    const ms = [played("m1", "A", "B", 6, 4), played("m2", "B", "C", 6, 4), played("m3", "C", "A", 6, 4)];
+    const t = pointsTable(["C", "B", "A"], ms, pts, { teamNames: { A: "Alpha", B: "Bravo", C: "Charlie" } });
+    expect(t.every((r) => r.level)).toBe(true);
+    expect(t.map((r) => r.teamId)).toEqual(["A", "B", "C"]);
+    // A and Z level on points, NRR and wins; Z beat A → Z ranks higher although "A" sorts first.
+    const t2 = pointsTable(["A", "Z", "C", "D"], [played("m1", "Z", "A", 6, 4), played("m2", "A", "C", 6, 4), played("m3", "D", "Z", 6, 4)], pts);
+    expect(t2.map((r) => r.teamId)).toEqual(["D", "Z", "A", "C"]);
+    expect(t2.find((r) => r.teamId === "A")!.level).toBe(true);
+    expect(t2.find((r) => r.teamId === "D")!.level).toBeUndefined();
+
+    const nb = played("m4", "A", "B", 6, 4);
+    nb.innings[0] = { ...nb.innings[0], endReason: "no-batters" };
+    const row = pointsTable(["A", "B"], [nb], pts).find((r) => r.teamId === "A")!;
+    expect(row.ballsFaced).toBe(12);
   });
 });

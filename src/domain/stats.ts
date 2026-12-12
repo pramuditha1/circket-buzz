@@ -1,5 +1,5 @@
 import { BALLS_PER_OVER, deriveInnings, type InningsSummary } from "./scoring";
-import type { BallEvent, MatchResult, MatchRules, MatchStatus, PointsRules } from "./types";
+import type { BallEvent, InningsEndReason, MatchResult, MatchRules, MatchStatus, PointsRules, RetirementEntry } from "./types";
 
 /**
  * Aggregations over many matches: player career/tournament stats, leaderboards
@@ -13,6 +13,27 @@ export interface InningsData {
   target: number | null;
   oversLimit: number | null;
   balls: BallEvent[];
+  /** Why it ended (NRR charges full overs for "all-out" / "no-batters"). */
+  endReason?: InningsEndReason | null;
+  /** Wickets that end the innings when not the playing-list default (super over: 2). */
+  maxWickets?: number | null;
+  /** Retirements (crease events). */
+  retirements?: readonly RetirementEntry[];
+}
+
+/** Innings 1–2 are the match; 3–4 are a super over (R-RES-04). */
+export function isSuperOverInnings(inn: Pick<InningsData, "number">): boolean {
+  return inn.number > 2;
+}
+
+/** Matches whose balls count in player stats: started ones (live, completed, abandoned), R-STA intro. */
+export function countsForStats(status: MatchStatus): boolean {
+  return status !== "scheduled";
+}
+
+/** Walkover / awarded match: win/loss points, excluded from NRR (R-RES-06/08). */
+export function isWalkover(result: MatchResult | null | undefined): boolean {
+  return result?.method === "walkover";
 }
 
 export interface MatchData {
@@ -32,6 +53,8 @@ export function summarizeInnings(m: MatchData, inn: InningsData): InningsSummary
     target: inn.target,
     oversLimit: inn.oversLimit,
     battingXiSize: m.playingXi?.[inn.battingTeamId]?.length,
+    maxWickets: inn.maxWickets ?? (isSuperOverInnings(inn) ? 2 : null),
+    retirements: inn.retirements,
   });
 }
 
@@ -90,7 +113,10 @@ function better(a: { wickets: number; runs: number }, b: { wickets: number; runs
   return !b || a.wickets > b.wickets || (a.wickets === b.wickets && a.runs < b.runs);
 }
 
-/** Aggregate stats over matches that have started (live and completed). */
+/**
+ * Aggregate stats over matches that have started (live and completed). Only innings 1–2
+ * count: super-over balls are excluded (G-07); walkovers have no stats.
+ */
 export function aggregatePlayerStats(matches: MatchData[]): Map<string, PlayerStats> {
   const stats = new Map<string, PlayerStats>();
   const get = (id: string) => {
@@ -103,10 +129,11 @@ export function aggregatePlayerStats(matches: MatchData[]): Map<string, PlayerSt
   };
 
   for (const m of matches) {
-    if (m.status === "scheduled") continue;
+    if (!countsForStats(m.status)) continue;
     const appeared = new Set<string>(Object.values(m.playingXi ?? {}).flat());
 
     for (const inn of m.innings) {
+      if (isSuperOverInnings(inn)) continue;
       const sum = summarizeInnings(m, inn);
       for (const c of sum.batting) {
         appeared.add(c.playerId);
@@ -186,7 +213,8 @@ export type LeaderboardKey =
   | "fielding"
   | "strikeRate"
   | "economy"
-  | "sixes";
+  | "sixes"
+  | "fours";
 
 export interface LeaderboardOptions {
   limit?: number;
@@ -194,12 +222,18 @@ export interface LeaderboardOptions {
   minBallsForStrikeRate?: number;
   /** Minimum legal balls bowled for the economy board. */
   minBallsForEconomy?: number;
+  /** Player names: the final tie-break is name A–Z (R-STA). Falls back to player id. */
+  names?: Record<string, string>;
 }
+
+/** Leaderboard minimums for short-format cricket (R-STA-18/19, G-11). */
+export const MIN_BALLS_FOR_STRIKE_RATE = 10;
+export const MIN_BALLS_FOR_ECONOMY = 6;
 
 export function leaderboard(stats: PlayerStats[], key: LeaderboardKey, opts: LeaderboardOptions = {}): LeaderboardEntry[] {
   const limit = opts.limit ?? 10;
-  const minSR = opts.minBallsForStrikeRate ?? 20;
-  const minEco = opts.minBallsForEconomy ?? 12;
+  const minSR = opts.minBallsForStrikeRate ?? MIN_BALLS_FOR_STRIKE_RATE;
+  const minEco = opts.minBallsForEconomy ?? MIN_BALLS_FOR_ECONOMY;
   let rows: (LeaderboardEntry & { tie: number })[] = [];
 
   switch (key) {
@@ -278,9 +312,15 @@ export function leaderboard(stats: PlayerStats[], key: LeaderboardKey, opts: Lea
         .filter((s) => s.batting.sixes > 0)
         .map((s) => ({ playerId: s.playerId, value: s.batting.sixes, display: String(s.batting.sixes), tie: -s.batting.balls }));
       break;
+    case "fours":
+      rows = stats
+        .filter((s) => s.batting.fours > 0)
+        .map((s) => ({ playerId: s.playerId, value: s.batting.fours, display: String(s.batting.fours), tie: -s.batting.balls }));
+      break;
   }
+  const nameOf = (id: string) => opts.names?.[id] ?? id;
   return rows
-    .sort((a, b) => b.value - a.value || b.tie - a.tie)
+    .sort((a, b) => b.value - a.value || b.tie - a.tie || nameOf(a.playerId).localeCompare(nameOf(b.playerId)))
     .slice(0, limit)
     .map((row) => ({ playerId: row.playerId, value: row.value, display: row.display, detail: row.detail }));
 }
@@ -313,23 +353,41 @@ export interface TableRow {
   runsAgainst: number;
   ballsBowled: number;
   nrr: number;
+  /** Still level with another row after points, NRR and wins (R-TBL-06 "Level" badge). */
+  level?: boolean;
+}
+
+export interface PointsTableOptions {
+  /** Team names for the final A–Z tie-break (falls back to team id). */
+  teamNames?: Record<string, string>;
+}
+
+/** Statuses whose result counts in a table (R-TBL-02; a walkover is "completed"). */
+export function countsForTable(status: MatchStatus): boolean {
+  return status === "completed" || status === "abandoned";
 }
 
 /**
- * League table. NRR = runs scored per over − runs conceded per over; a team
- * bowled out is charged its full quota of overs. No-result matches don't count
- * towards NRR.
+ * League table (R-TBL-01..06). NRR = runs scored per over − runs conceded per
+ * over over innings 1–2 only (no super overs, G-07). A side all out (or out of
+ * batters, R-SCO-31d) is charged its innings' full overs limit. No result,
+ * abandoned, walkover and awarded matches don't count towards NRR. With a
+ * revised target the side batting first is credited with (target − 1) runs
+ * from the chasing side's overs limit (R-TBL-05).
+ * Sort: points, NRR, wins, head-to-head, name.
  */
-export function pointsTable(teamIds: string[], matches: MatchData[], points: PointsRules): TableRow[] {
+export function pointsTable(teamIds: string[], matches: MatchData[], points: PointsRules, opts: PointsTableOptions = {}): TableRow[] {
   const rows = new Map<string, TableRow>(
     teamIds.map((id) => [
       id,
       { teamId: id, played: 0, won: 0, lost: 0, tied: 0, noResult: 0, points: 0, runsFor: 0, ballsFaced: 0, runsAgainst: 0, ballsBowled: 0, nrr: 0 },
     ]),
   );
+  /** head-to-head wins: "winner|loser" → count */
+  const h2h = new Map<string, number>();
 
   for (const m of matches) {
-    if (m.status !== "completed" && m.status !== "abandoned") continue;
+    if (!countsForTable(m.status)) continue;
     if (!m.teamAId || !m.teamBId) continue;
     const a = rows.get(m.teamAId);
     const b = rows.get(m.teamBId);
@@ -337,6 +395,15 @@ export function pointsTable(teamIds: string[], matches: MatchData[], points: Poi
     a.played++;
     b.played++;
     const res = m.result;
+    if (res && isWalkover(res) && res.winnerTeamId) {
+      const [w, l] = res.winnerTeamId === a.teamId ? [a, b] : [b, a];
+      w.won++;
+      l.lost++;
+      w.points += points.walkoverWin ?? points.win;
+      l.points += points.walkoverLoss ?? points.loss;
+      h2h.set(`${w.teamId}|${l.teamId}`, (h2h.get(`${w.teamId}|${l.teamId}`) ?? 0) + 1);
+      continue; // excluded from NRR
+    }
     if (!res || res.type === "no-result" || m.status === "abandoned") {
       a.noResult++;
       b.noResult++;
@@ -345,6 +412,7 @@ export function pointsTable(teamIds: string[], matches: MatchData[], points: Poi
       continue;
     }
     if (res.type === "tie") {
+      // A tie stays a tie in a table, even if a super over / admin picked a winner (R-RES-03).
       a.tied++;
       b.tied++;
       a.points += points.tie;
@@ -355,19 +423,18 @@ export function pointsTable(teamIds: string[], matches: MatchData[], points: Poi
       l.lost++;
       w.points += points.win;
       l.points += points.loss;
+      h2h.set(`${w.teamId}|${l.teamId}`, (h2h.get(`${w.teamId}|${l.teamId}`) ?? 0) + 1);
     }
-    for (const inn of m.innings) {
-      const s = summarizeInnings(m, inn);
-      const balls = s.isAllOut ? s.ballsLimit : s.legalBalls;
-      const bat = rows.get(inn.battingTeamId);
-      const bowl = rows.get(inn.bowlingTeamId);
+    for (const f of nrrFigures(m)) {
+      const bat = rows.get(f.battingTeamId);
+      const bowl = rows.get(f.bowlingTeamId);
       if (bat) {
-        bat.runsFor += s.runs;
-        bat.ballsFaced += balls;
+        bat.runsFor += f.runs;
+        bat.ballsFaced += f.balls;
       }
       if (bowl) {
-        bowl.runsAgainst += s.runs;
-        bowl.ballsBowled += balls;
+        bowl.runsAgainst += f.runs;
+        bowl.ballsBowled += f.balls;
       }
     }
   }
@@ -378,9 +445,37 @@ export function pointsTable(teamIds: string[], matches: MatchData[], points: Poi
     r.nrr = r.ballsFaced || r.ballsBowled ? forRate - againstRate : 0;
   }
 
-  return [...rows.values()].sort(
-    (x, y) => y.points - x.points || y.nrr - x.nrr || y.won - x.won || x.teamId.localeCompare(y.teamId),
+  const name = (id: string) => opts.teamNames?.[id] ?? id;
+  const nrrKey = (r: TableRow) => r.nrr.toFixed(3);
+  const sameStanding = (x: TableRow, y: TableRow) => x.points === y.points && nrrKey(x) === nrrKey(y) && x.won === y.won;
+  const sorted = [...rows.values()].sort(
+    (x, y) =>
+      y.points - x.points ||
+      Number(nrrKey(y)) - Number(nrrKey(x)) ||
+      y.won - x.won ||
+      (h2h.get(`${y.teamId}|${x.teamId}`) ?? 0) - (h2h.get(`${x.teamId}|${y.teamId}`) ?? 0) ||
+      name(x.teamId).localeCompare(name(y.teamId)),
   );
+  for (const r of sorted) {
+    if (sorted.some((o) => o !== r && sameStanding(o, r))) r.level = true;
+  }
+  return sorted;
+}
+
+/** Per-innings NRR figures of a completed match (innings 1–2), R-TBL-04/05. */
+export function nrrFigures(m: MatchData): { battingTeamId: string; bowlingTeamId: string; runs: number; balls: number }[] {
+  const inns = m.innings.filter((i) => !isSuperOverInnings(i)).sort((a, b) => a.number - b.number);
+  const sums = inns.map((inn) => summarizeInnings(m, inn));
+  const out = inns.map((inn, i) => {
+    const s = sums[i];
+    const allOut = s.isAllOut || inn.endReason === "all-out" || inn.endReason === "no-batters";
+    return { battingTeamId: inn.battingTeamId, bowlingTeamId: inn.bowlingTeamId, runs: s.runs, balls: allOut ? s.ballsLimit : s.legalBalls };
+  });
+  // Revised target (R-TBL-05): side batting first credited with (target − 1) from the chase's overs limit.
+  if (inns.length === 2 && inns[1].target !== null && inns[1].target !== sums[0].runs + 1) {
+    out[0] = { ...out[0], runs: inns[1].target - 1, balls: sums[1].ballsLimit };
+  }
+  return out;
 }
 
 export function formatNrr(nrr: number): string {

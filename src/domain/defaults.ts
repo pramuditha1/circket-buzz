@@ -1,7 +1,7 @@
 import type { MatchRules, PointsRules } from "./types";
 
-/** Sensible defaults for a typical short-format club game. */
-export function defaultMatchRules(overs = 10, playersPerSide = 11): MatchRules {
+/** Family short-format defaults (R-CFG-01..08): 6 overs, 8 players, ceil(overs ÷ 5) overs per bowler. */
+export function defaultMatchRules(overs = 6, playersPerSide = 8): MatchRules {
   return {
     oversPerInnings: overs,
     playersPerSide,
@@ -10,6 +10,7 @@ export function defaultMatchRules(overs = 10, playersPerSide = 11): MatchRules {
     noBallRuns: 1,
     freeHit: true,
     lastManStands: false,
+    retireAtRuns: null,
   };
 }
 
@@ -18,7 +19,32 @@ export function defaultMaxOversPerBowler(overs: number): number {
   return Math.max(1, Math.ceil(overs / 5));
 }
 
-export const DEFAULT_POINTS: PointsRules = { win: 2, tie: 1, noResult: 1, loss: 0 };
+/**
+ * Effective per-bowler over limit for an innings (R-CFG-03/10): the configured number, or
+ * auto (`maxOversPerBowler` 0/missing) = ceil(overs ÷ 5) of that innings' overs limit.
+ */
+export function bowlerOverLimit(rules: Pick<MatchRules, "maxOversPerBowler" | "oversPerInnings">, oversLimit?: number | null): number {
+  if (rules.maxOversPerBowler && rules.maxOversPerBowler > 0) return rules.maxOversPerBowler;
+  return defaultMaxOversPerBowler(oversLimit ?? rules.oversPerInnings);
+}
+
+/** R-CFG-07: may the last batter bat alone? (`lastBatterCanBat` alias wins over `lastManStands`.) */
+export function lastBatterCanBat(rules: Pick<MatchRules, "lastManStands" | "lastBatterCanBat">): boolean {
+  return rules.lastBatterCanBat ?? !!rules.lastManStands;
+}
+
+/** R-CFG-08: retire-at-N threshold, or null when off. */
+export function retireAtRuns(rules: Pick<MatchRules, "retireAtRuns">): number | null {
+  return rules.retireAtRuns && rules.retireAtRuns > 0 ? rules.retireAtRuns : null;
+}
+
+/** R-CFG-11 feasibility: enough bowlers for the overs? Returns a message, or null when fine. */
+export function bowlingFeasibilityIssue(rules: Pick<MatchRules, "maxOversPerBowler" | "oversPerInnings" | "playersPerSide">): string | null {
+  const limit = bowlerOverLimit(rules);
+  return limit * rules.playersPerSide >= rules.oversPerInnings ? null : `Not enough bowlers for ${rules.oversPerInnings} overs`;
+}
+
+export const DEFAULT_POINTS: PointsRules = { win: 2, tie: 1, noResult: 1, loss: 0, walkoverWin: 2, walkoverLoss: 0 };
 
 /** Suggest a 3-letter team code from a team name: "Royal Lions" → "RLI", "Tigers" → "TIG". */
 export function suggestShortName(name: string): string {
