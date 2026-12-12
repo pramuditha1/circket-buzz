@@ -78,6 +78,22 @@ export async function assertNamesFreeInTeam(teamId: string, names: string[], exc
   if (clash) throw new UserError(`"${clash.name}" is already in this team.`);
 }
 
+/**
+ * QA B2 / AC-09: a player in the playing list (or substitutes) of a live match can't change
+ * team or be removed until that match ends. `playerNames` holds everyone listed in a match.
+ */
+export async function assertNotPlayingLive(playerId: string, name: string): Promise<void> {
+  const { matches } = await cols();
+  const m = await matches.findOne(
+    { status: { $in: LIVE }, [`playerNames.${playerId}`]: { $exists: true } },
+    { projection: { matchNo: 1, playingXi: 1, substitutes: 1 } },
+  );
+  if (!m) return;
+  const listed = [...Object.values(m.playingXi ?? {}), ...Object.values(m.substitutes ?? {})].some((l) => l.includes(playerId));
+  if (!listed) return;
+  throw new UserError(`${name} is playing in ${m.matchNo ? `Match ${m.matchNo}` : "a live friendly"} right now. Try again after that match.`);
+}
+
 export function newPlayerDoc(input: PlayerInput, position: number, now = new Date()): PlayerDoc {
   const name = cleanName(input.name);
   assert(name, "Player name is required.");
@@ -151,6 +167,7 @@ export async function removePlayer(id: string): Promise<"deleted" | "archived"> 
   const { players, teams } = await cols();
   const cur = await players.findOne({ _id: id });
   assert(cur, "That player was not found.");
+  await assertNotPlayingLive(id, cur.name);
   if (cur.teamId) {
     await teams.updateOne({ _id: cur.teamId, captainId: id }, { $set: { captainId: null, updatedAt: new Date() } });
     await teams.updateOne({ _id: cur.teamId, keeperId: id }, { $set: { keeperId: null, updatedAt: new Date() } });

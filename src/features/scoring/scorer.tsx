@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeftRight, ChevronLeft, CloudOff, Ellipsis, Lock, Medal, Trophy, Undo2 } from "lucide-react";
+import { ArrowLeftRight, ChevronLeft, CloudOff, Ellipsis, Lock, Medal, RotateCcw, Trophy, Undo2 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
@@ -541,8 +541,16 @@ function InningsBreak({ m, live, act, onMore }: { m: ScorerMatch; live: LiveView
 function Finish({ m, live, act }: { m: ScorerMatch; live: LiveView; act: Act }) {
   const [tieWinner, setTieWinner] = useState<string | null>(null);
   const [method, setMethod] = useState<"super-over" | "decision">("super-over");
+  const [reopening, setReopening] = useState(false);
   const teams = [m.sideA.teamId, m.sideB.teamId].filter((t): t is string => !!t);
-  const needsTie = live.prompts.includes("decide-tie");
+  const tied = live.prompts.includes("decide-tie");
+  // League / group ties stay ties (R-RES-03): only knockouts and friendlies pick a winner.
+  const needsTie = tied && m.canDecideTie !== false;
+  const reopenHint = {
+    abandon: "Abandoned by mistake? Reopen puts the match back exactly as it was.",
+    walkover: "Walkover or award by mistake? Reopen puts the match back exactly as it was.",
+    decideTie: "Wrong tie winner? Reopen goes back to the tie.",
+  }[m.previous?.cause ?? "abandon"];
   const players = teams.flatMap((t) => (m.playingXi[t] ?? []).map((id) => ({ id, team: t })));
   return (
     <div className="space-y-5 pb-6">
@@ -582,6 +590,12 @@ function Finish({ m, live, act }: { m: ScorerMatch; live: LiveView; act: Act }) 
         </section>
       )}
 
+      {tied && !needsTie && (
+        <p className="rounded-2xl bg-surface-muted p-3 text-sm text-muted-foreground">
+          League or group match: the tie stands and both teams get the tie points.
+        </p>
+      )}
+
       {m.status === "completed" && players.length > 0 && (
         <section>
           <h3 className="mb-2 flex items-center gap-2 font-bold">
@@ -608,6 +622,23 @@ function Finish({ m, live, act }: { m: ScorerMatch; live: LiveView; act: Act }) 
           <p className="mt-1 text-center text-xs text-muted-foreground">Wrong last ball? Undo reopens the match.</p>
         </div>
       )}
+
+      {live.canReopen && (
+        <div>
+          <Button size="lg" variant="outline" className="w-full" onClick={() => setReopening(true)}>
+            <RotateCcw /> Reopen match
+          </Button>
+          <p className="mt-1 text-center text-xs text-muted-foreground">{reopenHint}</p>
+        </div>
+      )}
+      <Confirm
+        open={reopening}
+        onOpenChange={setReopening}
+        title="Reopen this match?"
+        description="The result is removed and the match goes back to how it was before. Bracket places that depend on it are cleared."
+        confirmLabel="Reopen match"
+        onConfirm={() => act("reopen", {}, "Match reopened")}
+      />
 
       <div className="grid gap-2">
         <Button asChild size="lg">

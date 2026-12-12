@@ -158,7 +158,7 @@ async function getTournamentDoc(id: string): Promise<TournamentDoc | null> {
 }
 
 async function tournamentNames(): Promise<TournamentNames> {
-  return microCache("tournament-names", 30_000, async () => {
+  return microCache("tournament-names", 5_000, async () => {
     const { tournaments } = await cols();
     const all = await tournaments.find({}, { projection: { name: 1 } }).toArray();
     return new Map(all.map((t) => [t._id, t.name]));

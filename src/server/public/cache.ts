@@ -76,32 +76,54 @@ export function forgetMatch(id: string): void {
 
 // ─── teams ──────────────────────────────────────────────────────────────────
 
-const TEAMS_TTL_MS = 30_000;
-let teamsCache: { at: number; p: Promise<Map<string, PublicTeamRef>> } | null = null;
+/**
+ * Team refs, refreshed by a cheap probe (team count + newest `updatedAt`, ~60 B per team) at most
+ * once every PROBE_MS per instance, and re-read in full only when that changes. A create, rename
+ * or logo change in ANY instance shows on the next guest poll (QA B4).
+ */
+const PROBE_MS = 2_000;
+let teamsCache: { checkedAt: number; sig: string; map: Map<string, PublicTeamRef> } | null = null;
+let teamsLoad: Promise<Map<string, PublicTeamRef>> | null = null;
 
-export function getTeamsMap(): Promise<Map<string, PublicTeamRef>> {
-  if (teamsCache && Date.now() - teamsCache.at < TEAMS_TTL_MS) return teamsCache.p;
-  const p = (async () => {
-    const { teams } = await cols();
-    const all = await teams
-      .find({}, { projection: { _id: 1, name: 1, shortName: 1, colour: 1, icon: 1, logoUrl: 1, posterUrl: 1 } })
-      .toArray();
-    return new Map<string, PublicTeamRef>(
-      all.map((t) => [
-        t._id,
-        { id: t._id, name: t.name, shortName: t.shortName, colour: t.colour, icon: t.icon, logoUrl: t.logoUrl ?? null, posterUrl: t.posterUrl ?? null },
-      ]),
-    );
-  })();
-  teamsCache = { at: Date.now(), p };
-  p.catch(() => {
-    if (teamsCache?.p === p) teamsCache = null;
-  });
-  return p;
+async function loadTeams(): Promise<Map<string, PublicTeamRef>> {
+  const { teams } = await cols();
+  const probe = await teams.find({}, { projection: { _id: 1, updatedAt: 1 } }).toArray();
+  const times = probe.map((t) => t.updatedAt?.getTime?.() ?? 0);
+  const sig = `${probe.length}:${Math.max(0, ...times)}:${times.reduce((a, b) => a + b, 0)}`;
+  if (teamsCache && teamsCache.sig === sig) {
+    teamsCache = { ...teamsCache, checkedAt: Date.now() };
+    return teamsCache.map;
+  }
+  const all = await teams
+    .find({}, { projection: { _id: 1, name: 1, shortName: 1, colour: 1, icon: 1, logoUrl: 1, posterUrl: 1 } })
+    .toArray();
+  const map = new Map<string, PublicTeamRef>(
+    all.map((t) => [
+      t._id,
+      { id: t._id, name: t.name, shortName: t.shortName, colour: t.colour, icon: t.icon, logoUrl: t.logoUrl ?? null, posterUrl: t.posterUrl ?? null },
+    ]),
+  );
+  teamsCache = { checkedAt: Date.now(), sig, map };
+  teamsStats.fullReads++;
+  return map;
 }
 
+/** Test hook. */
+export const teamsStats = { fullReads: 0 };
+
+export function getTeamsMap(): Promise<Map<string, PublicTeamRef>> {
+  if (teamsCache && Date.now() - teamsCache.checkedAt < PROBE_MS) return Promise.resolve(teamsCache.map);
+  if (!teamsLoad) {
+    teamsLoad = loadTeams().finally(() => {
+      teamsLoad = null;
+    });
+  }
+  return teamsLoad;
+}
+
+/** Same instance: skip the wait for the next probe. */
 export function forgetTeams(): void {
-  teamsCache = null;
+  if (teamsCache) teamsCache = { ...teamsCache, checkedAt: 0 };
 }
 
 /** Tests: clear everything. */
@@ -109,6 +131,7 @@ export function resetPublicCaches(): void {
   micro.clear();
   docs.clear();
   teamsCache = null;
+  teamsStats.fullReads = 0;
   matchCacheStats.fullReads = 0;
   matchCacheStats.probes = 0;
 }

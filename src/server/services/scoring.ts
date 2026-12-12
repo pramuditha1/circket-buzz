@@ -11,6 +11,7 @@ import type { AdminUser } from "@/server/auth-core";
 import { forgetMatch } from "@/server/public/cache";
 import { nextPosition } from "./players";
 import { syncTournamentSlots } from "./progression";
+import { countsForTables } from "./tables";
 import { markTournamentLive } from "./tournaments";
 
 const ENGINE_KEYS = [
@@ -26,6 +27,7 @@ const ENGINE_KEYS = [
   "playerOfMatchId",
   "startedAt",
   "completedAt",
+  "previous",
 ] as const satisfies readonly (keyof MatchState)[];
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -46,8 +48,26 @@ export function toState(doc: MatchDoc): MatchState {
     playerOfMatchId: doc.playerOfMatchId ?? null,
     startedAt: doc.startedAt ?? null,
     completedAt: doc.completedAt ?? null,
+    previous: doc.previous ?? null,
   };
 }
+
+/**
+ * R-RES-03 / QA B3: only knockouts (and friendlies) may settle a tie. League and group matches
+ * use the same rule as the points tables (src/server/services/tables.ts).
+ */
+export async function tieRule(doc: Pick<MatchDoc, "tournamentId" | "groupName" | "round" | "stage" | "sideA" | "sideB">): Promise<{ isKnockout: boolean; canDecideTie: boolean }> {
+  if (!doc.tournamentId) return { isKnockout: false, canDecideTie: true };
+  const { tournaments, matches } = await cols();
+  const [t, all] = await Promise.all([
+    tournaments.findOne({ _id: doc.tournamentId }, { projection: { groups: 1 } }),
+    matches.find({ tournamentId: doc.tournamentId }, { projection: { groupName: 1, round: 1, stage: 1, sideA: 1, sideB: 1 } }).toArray(),
+  ]);
+  const counts = countsForTables({ groups: t?.groups ?? [] }, all, doc);
+  return { isKnockout: !counts, canDecideTie: !counts };
+}
+
+const TIE_STAYS = "A tie in a league or group match stays a tie: both teams get the tie points.";
 
 async function tournamentRef(id: string | null): Promise<{ id: string; name: string } | null> {
   if (!id) return null;
@@ -84,6 +104,7 @@ export async function toScorer(doc: MatchDoc, state: MatchState = toState(doc)):
     squads,
     lastScorer: doc.lastScorer ? { username: doc.lastScorer.username, at: doc.lastScorer.at.toISOString() } : null,
     updatedAt: doc.updatedAt.toISOString(),
+    ...(await tieRule(doc)),
   };
 }
 
@@ -185,7 +206,16 @@ export async function applyMatchEvents(matchId: string, req: EventsRequest, by: 
       };
     }
     const before = toState(doc);
-    const res = applyEvents(before, fresh);
+    // A league/group tie can't be "decided": stop the batch at the first decideTie.
+    let toApply = fresh;
+    let blocked: { eventId: string; message: string } | undefined;
+    const tieAt = fresh.findIndex((e) => e.type === "decideTie");
+    if (tieAt >= 0 && !(await tieRule(doc)).canDecideTie) {
+      toApply = fresh.slice(0, tieAt);
+      blocked = { eventId: fresh[tieAt].id, message: TIE_STAYS };
+    }
+    const res = applyEvents(before, toApply);
+    if (blocked && !res.error) res.error = blocked;
     if (res.applied.length === 0) {
       return {
         status: 422,

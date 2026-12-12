@@ -142,6 +142,7 @@ export const ScoringEventSchema = z.discriminatedUnion("type", [
   env("abandon", z.object({ reason: Reason })),
   env("walkover", z.object({ winnerTeamId: Id, reason: Reason })),
   env("playerOfMatch", z.object({ playerId: Id.nullable() })),
+  env("reopen", z.object({})),
 ]);
 
 export const EventsRequestSchema = z

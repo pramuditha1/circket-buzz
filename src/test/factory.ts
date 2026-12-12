@@ -51,12 +51,12 @@ export const QUICK_RULES = {
   retireAtRuns: null,
 };
 
-/** Plays a 1-over match: A bats first and scores 6; `winner` decides the chase. */
+/** Plays a 1-over match: A bats first and scores 6; `winner` decides the chase ("tie" = B also scores 6). */
 export async function playQuickMatch(
   s: TestScorer,
   a: { id: string; players: string[] },
   b: { id: string; players: string[] },
-  winner: "A" | "B",
+  winner: "A" | "B" | "tie",
 ): Promise<void> {
   await s.send("start", { tossWinnerId: a.id, tossDecision: "bat", playingXi: { [a.id]: a.players.slice(0, 3), [b.id]: b.players.slice(0, 3) } });
   await s.send("crease", { strikerId: a.players[0], nonStrikerId: a.players[1], bowlerId: b.players[0] });
@@ -66,6 +66,8 @@ export async function playQuickMatch(
   if (winner === "B") {
     await s.send("ball", runs(6));
     await s.send("ball", runs(6));
+  } else if (winner === "tie") {
+    for (let i = 0; i < 6; i++) await s.send("ball", runs(1));
   } else {
     for (let i = 0; i < 6; i++) await s.send("ball", runs(0));
   }

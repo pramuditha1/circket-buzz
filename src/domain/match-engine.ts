@@ -110,6 +110,22 @@ export interface MatchState {
   playerOfMatchId: string | null;
   startedAt: string | null;
   completedAt: string | null;
+  /**
+   * What the last abandon / walkover (award) / decideTie replaced, so `reopen` can put it back
+   * exactly (R-MST-04). Cleared by any other change except player of the match.
+   */
+  previous?: ResultSnapshot | null;
+}
+
+/** Small, serialisable "before" picture of a result event (for `reopen`). */
+export interface ResultSnapshot {
+  cause: "abandon" | "walkover" | "decideTie";
+  status: MatchStatus;
+  result: MatchResult | null;
+  completedAt: string | null;
+  playerOfMatchId: string | null;
+  /** The innings the result event closed (it was live), as it was; null if none was open. */
+  openInnings: { index: number; status: InningsState["status"]; endReason: InningsEndReason | null } | null;
 }
 
 // ─── Events ─────────────────────────────────────────────────────────────────
@@ -138,7 +154,9 @@ export type ScoringEvent =
   | E<"abandon", { reason?: string | null }>
   /** Walkover (before the start, R-RES-08); with a `reason` the admin awards a started match (R-RES-06). */
   | E<"walkover", { winnerTeamId: string; reason?: string | null }>
-  | E<"playerOfMatch", { playerId: string | null }>;
+  | E<"playerOfMatch", { playerId: string | null }>
+  /** Undo the last abandon / walkover (award) / tie decision: back to exactly how it was before. */
+  | E<"reopen", Empty>;
 
 export type ScoringEventType = ScoringEvent["type"];
 
@@ -365,28 +383,74 @@ export function applyEvent(state: MatchState, ev: ScoringEvent): MatchState {
     case "adjust":
       onAdjust(s, ev.payload, ev.at);
       break;
-    case "decideTie":
+    case "decideTie": {
+      const before = snapshot(s, "decideTie");
       onDecideTie(s, ev.payload);
+      s.previous = before;
       break;
-    case "abandon":
+    }
+    case "abandon": {
       if (s.status === "completed") fail("A completed match can't be abandoned.");
       if (s.status === "abandoned") fail("This match is already abandoned.");
+      const before = snapshot(s, "abandon");
       closeOpenInnings(s);
       s.status = "abandoned";
       s.result = abandonedResult(ev.payload?.reason);
       s.completedAt = ev.at;
+      s.previous = before;
       break;
-    case "walkover":
+    }
+    case "walkover": {
+      const before = snapshot(s, "walkover");
       onWalkover(s, ev.payload, ev.at);
+      s.previous = before;
       break;
+    }
     case "playerOfMatch":
       onPlayerOfMatch(s, ev.payload.playerId);
+      break;
+    case "reopen":
+      onReopen(s);
       break;
     default:
       fail("Unknown scoring event.", "bad-request");
   }
+  // Any other change makes the snapshot stale (e.g. an undone ball after a tie decision).
+  if (s.previous && !KEEPS_SNAPSHOT.has(ev.type)) s.previous = null;
   s.version = state.version + 1;
   return s;
+}
+
+const KEEPS_SNAPSHOT: ReadonlySet<ScoringEvent["type"]> = new Set(["abandon", "walkover", "decideTie", "playerOfMatch"]);
+
+function snapshot(s: MatchState, cause: ResultSnapshot["cause"]): ResultSnapshot {
+  const inn = currentInnings(s);
+  return {
+    cause,
+    status: s.status,
+    result: s.result,
+    completedAt: s.completedAt,
+    playerOfMatchId: s.playerOfMatchId,
+    openInnings: inn && inn.status === "live" ? { index: s.innings.length - 1, status: inn.status, endReason: inn.endReason } : null,
+  };
+}
+
+/** R-MST-04: "Reopen match" reverses abandon / walkover (award) / tie decision exactly. */
+function onReopen(s: MatchState) {
+  const p = s.previous;
+  if (!p) fail("There is no result to undo. Use Undo last ball for balls.");
+  s.status = p.status;
+  s.result = p.result;
+  s.completedAt = p.completedAt;
+  s.playerOfMatchId = p.playerOfMatchId;
+  if (p.openInnings) {
+    const inn = s.innings[p.openInnings.index];
+    if (inn) {
+      inn.status = p.openInnings.status;
+      inn.endReason = p.openInnings.endReason;
+    }
+  }
+  s.previous = null;
 }
 
 /** Apply events in order; stops at the first refused one (earlier ones stay applied). */
@@ -717,6 +781,8 @@ export interface LiveView {
   thisOver: BallRecord[];
   /** The ball an undo would remove (for "Undo: 4 by Kasun off Mangala?"). */
   lastBall: BallRecord | null;
+  /** "Reopen match" is possible: the last abandon / walkover / tie decision can be undone. */
+  canReopen: boolean;
   result: MatchResult | null;
 }
 
@@ -754,6 +820,7 @@ export function liveView(state: MatchState): LiveView {
     chase: live && current ? chaseText(current.summary) : null,
     thisOver: (live && current ? current.summary.thisOver : []) as BallRecord[],
     lastBall,
+    canReopen: !!state.previous,
     result: state.result,
   };
 

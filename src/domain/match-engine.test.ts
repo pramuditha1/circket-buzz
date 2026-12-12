@@ -463,6 +463,81 @@ describe("match engine: chase end, ties, walkover, abandon", () => {
   });
 });
 
+describe("match engine: reopen (R-MST-04, QA B1)", () => {
+  /** State without the version / snapshot, to compare "exactly as before". */
+  const core = (st: MatchState) => {
+    const { version, previous, ...rest } = st;
+    void version;
+    void previous;
+    return rest;
+  };
+
+  it("reopens an abandoned live match exactly; scoring continues", () => {
+    const g = game();
+    g.crease({ strikerId: "a1", nonStrikerId: "a2", bowlerId: "b1" });
+    g.balls(4, 1);
+    const before = g.s;
+    expect(g.view.canReopen).toBe(false);
+    expect(g.error("reopen", {})).toMatch(/no result to undo/);
+    g.do("abandon", { reason: "Rain" });
+    expect(g.view.canReopen).toBe(true);
+    g.do("reopen", {});
+    expect(core(g.s)).toEqual(core(before));
+    expect(g.s.previous).toBeNull();
+    expect(g.view.canReopen).toBe(false);
+    g.ball(6);
+    expect(g.sum.runs).toBe(11);
+  });
+
+  it("reopens an abandon during the innings break and a walkover before the start", () => {
+    const g = game({ oversPerInnings: 1 });
+    g.crease({ strikerId: "a1", nonStrikerId: "a2", bowlerId: "b1" });
+    g.balls(1, 1, 1, 1, 1, 1);
+    expect(g.s.status).toBe("innings-break");
+    const brk = g.s;
+    g.do("abandon", {});
+    g.do("reopen", {});
+    expect(core(g.s)).toEqual(core(brk));
+
+    const w = game({}, { start: false });
+    const sched = w.s;
+    w.do("walkover", { winnerTeamId: "B" });
+    expect(matchOutcome(w.s).decided).toBe(true);
+    w.do("reopen", {});
+    expect(core(w.s)).toEqual(core(sched));
+    expect(w.s.status).toBe("scheduled");
+    expect(matchOutcome(w.s).decided).toBe(false);
+  });
+
+  it("reopens an awarded live match and a tie decision; an undone ball drops the snapshot", () => {
+    const g = game();
+    g.crease({ strikerId: "a1", nonStrikerId: "a2", bowlerId: "b1" });
+    g.ball(2);
+    const before = g.s;
+    g.do("walkover", { winnerTeamId: "A", reason: "Eagles left" });
+    g.do("playerOfMatch", { playerId: "a1" }); // keeps the snapshot
+    g.do("reopen", {});
+    expect(core(g.s)).toEqual(core(before));
+
+    const t = game({ oversPerInnings: 1 });
+    t.crease({ strikerId: "a1", nonStrikerId: "a2", bowlerId: "b1" });
+    t.balls(1, 1, 1, 1, 1, 1);
+    t.do("startInnings", {});
+    t.crease({ strikerId: "b1", nonStrikerId: "b2", bowlerId: "a1" });
+    t.balls(1, 1, 1, 1, 1, 1);
+    const tie = t.s;
+    t.do("decideTie", { winnerTeamId: "A", method: "decision", reason: "Coin toss" });
+    expect(matchOutcome(t.s).decided).toBe(true);
+    t.do("reopen", {});
+    expect(core(t.s)).toEqual(core(tie));
+    expect(matchOutcome(t.s).decided).toBe(false);
+    t.do("decideTie", { winnerTeamId: "B", method: "super-over" });
+    t.undo();
+    expect(t.s.previous).toBeNull();
+    expect(t.error("reopen", {})).toMatch(/no result to undo/);
+  });
+});
+
 describe("match engine: events, ids and helpers", () => {
   it("rejects a duplicate ball id; applyEvents stops at the first error and keeps what was applied", () => {
     const g = game();

@@ -11,6 +11,7 @@ export type {
   LiveView,
   MatchSide,
   MatchState,
+  ResultSnapshot,
   Retirement,
   ScoringEvent,
   SideSource,
@@ -45,4 +46,11 @@ export interface ScorerMatch extends MatchState {
   /** Who saved the last change, for "Last saved … by …" (R-SYNC-07). */
   lastScorer: { username: string; at: string } | null;
   updatedAt: string;
+  /** A tournament knockout (not counted in any points table). */
+  isKnockout: boolean;
+  /**
+   * A tie may be settled by super over / decision: knockouts and friendlies. false for league /
+   * group matches, where a tie stays a tie (R-RES-03) and the server refuses `decideTie`.
+   */
+  canDecideTie: boolean;
 }

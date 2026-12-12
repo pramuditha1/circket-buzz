@@ -35,6 +35,8 @@ function liveMatch(): ScorerMatch {
   return {
     ...s,
     id: "m1",
+    isKnockout: false,
+    canDecideTie: false,
     tournament: null,
     matchNo: 1,
     stage: "Group A",
