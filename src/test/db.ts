@@ -1,14 +1,33 @@
-import { afterAll, beforeEach } from "vitest";
-import { pool } from "@/db";
-import { clearAllData } from "@/server/services/backup";
+/**
+ * In-memory MongoDB for tests. Three locks keep tests off Atlas: vitest never loads .env.local,
+ * this helper regex-checks the memory URI, and src/db/mongo.ts refuses non-127.0.0.1 URIs under VITEST.
+ */
+import { afterAll, beforeAll, beforeEach } from "vitest";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import { closeMongo, getDb } from "@/db/mongo";
+import { ensureIndexes } from "@/db/indexes";
+import { resetPublicCaches } from "@/server/public/cache";
 
-/** Call at the top of a DB test file: wipes tables before each test. */
-export function setupTestDb() {
+const MEMORY_URI = /^mongodb:\/\/127\.0\.0\.1:\d+\/?$/;
+
+export function setupTestDb(): void {
+  let mem: MongoMemoryServer;
+  beforeAll(async () => {
+    mem = await MongoMemoryServer.create({ instance: { ip: "127.0.0.1" } });
+    const uri = mem.getUri();
+    if (!MEMORY_URI.test(uri)) throw new Error("Refusing a non-memory MongoDB URI in tests");
+    process.env.MONGODB_URI = uri;
+    process.env.MONGODB_DB = "sr_cricket_test";
+  });
   beforeEach(async () => {
-    if (!/test/i.test(process.env.DATABASE_URL ?? "")) throw new Error("DATABASE_URL is not a test database");
-    await clearAllData();
+    const db = await getDb();
+    if (db.databaseName !== "sr_cricket_test") throw new Error("Not the test database");
+    await db.dropDatabase();
+    await ensureIndexes(db);
+    resetPublicCaches();
   });
   afterAll(async () => {
-    await pool.end();
+    await closeMongo();
+    await mem?.stop();
   });
 }

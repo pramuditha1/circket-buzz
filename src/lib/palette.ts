@@ -24,6 +24,12 @@ export const TEAM_COLOURS: TeamColour[] = [
   { key: "navy", name: "Navy", bg: "#1e3a8a", fg: "#ffffff" },
   { key: "violet", name: "Violet", bg: "#6d28d9", fg: "#ffffff" },
   { key: "pink", name: "Pink", bg: "#be185d", fg: "#ffffff" },
+  { key: "steel", name: "Steel blue", bg: "#36648b", fg: "#ffffff" },
+  { key: "gold", name: "Gold", bg: "#eab308", fg: "#1c1917" },
+  { key: "dark-gold", name: "Dark gold", bg: "#854d0e", fg: "#fef3c7" },
+  { key: "electric", name: "Electric blue", bg: "#2563eb", fg: "#ffffff" },
+  { key: "ocean", name: "Ocean blue", bg: "#0e7490", fg: "#ffffff" },
+  { key: "gold-red", name: "Gold red", bg: "#a63c06", fg: "#fde68a" },
   { key: "slate", name: "Slate", bg: "#334155", fg: "#ffffff" },
 ];
 

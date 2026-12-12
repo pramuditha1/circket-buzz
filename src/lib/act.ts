@@ -2,7 +2,7 @@
 
 import { useTransition } from "react";
 import { toast } from "sonner";
-import type { ActionResult } from "@/server/actions";
+import type { ActionResult } from "@/contracts/actions";
 
 /**
  * Call a server action, show its error as a toast, and return the data

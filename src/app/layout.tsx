@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { AppShell } from "@/components/app-shell";
+import { getSession } from "@/server/auth";
 import { THEME_SCRIPT, ThemedToaster } from "@/components/theme";
 import "./globals.css";
 
@@ -14,17 +15,17 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-// Every page reads live data from Postgres.
+// Every page reads live data from MongoDB.
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: {
-    default: "Crease: Cricket Tournament Manager",
-    template: "%s · Crease",
+    default: "SR Cricket: live scores",
+    template: "%s · SR Cricket",
   },
-  description:
-    "Register teams, draw fixtures, score matches ball by ball and track player stats.",
-  applicationName: "Crease",
+  description: "SR League tournaments: live scores, fixtures, points tables and player stats.",
+  applicationName: "SR Cricket",
+  robots: { index: false, follow: false },
 };
 
 export const viewport: Viewport = {
@@ -37,7 +38,8 @@ export const viewport: Viewport = {
   viewportFit: "cover",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default async function RootLayout({ children }: LayoutProps<"/">) {
+  const session = await getSession();
   return (
     <html
       lang="en"
@@ -49,7 +51,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>
       <body>
-        <AppShell>{children}</AppShell>
+        <AppShell isAdmin={!!session} username={session?.username ?? null}>
+          {children}
+        </AppShell>
         <ThemedToaster />
       </body>
     </html>

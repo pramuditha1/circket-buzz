@@ -1,209 +1,222 @@
-import { and, asc, count, eq, inArray, max, or, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { divisionTeams, matches, players, teamPlayers, teams, type PlayerRow, type TeamRow } from "@/db/schema";
-import { eligibilityIssues, todayIso, type EligibilityIssue } from "@/domain/classification";
+import type { Player, Team, TeamInput, TeamPatch } from "@/contracts/models";
+import { cols } from "@/db/collections";
+import { newId } from "@/db/ids";
+import type { TeamDoc } from "@/db/types";
 import { suggestShortName } from "@/domain/defaults";
-import type { AgeGroupKey, Gender, PlayerRole, TeamCategory } from "@/domain/types";
-import { TEAM_COLOURS } from "@/lib/palette";
+import type { PlayerRole } from "@/domain/types";
 import { TEAM_ICON_KEYS } from "@/lib/team-icon-keys";
-import { assert, UserError } from "./errors";
-import { cleanName, createPlayers } from "./players";
+import { TEAM_COLOURS } from "@/lib/palette";
+import { forgetTeams } from "@/server/public/cache";
+import { ConflictError, assert } from "./errors";
+import { toPlayer, toTeam } from "./mappers";
+import { cleanName, newPlayerDoc, nextPosition } from "./players";
 
-export type TeamWithSquad = TeamRow & { playerIds: string[] };
-
-export interface NewTeam {
-  name: string;
-  shortName?: string;
-  colour?: string;
-  icon?: string;
-  category?: TeamCategory;
-  ageGroup?: AgeGroupKey;
+async function playerIdsByTeam(teamIds: string[]): Promise<Map<string, string[]>> {
+  const { players } = await cols();
+  const docs = await players
+    .find({ teamId: { $in: teamIds }, archived: { $ne: true } }, { projection: { _id: 1, teamId: 1, position: 1, nameLower: 1 } })
+    .toArray();
+  docs.sort((a, b) => a.position - b.position || a.nameLower.localeCompare(b.nameLower));
+  const out = new Map<string, string[]>(teamIds.map((id) => [id, []]));
+  for (const d of docs) out.get(d.teamId as string)?.push(d._id);
+  return out;
 }
 
-export type TeamPatch = Partial<NewTeam & { archived: boolean }>;
-
-async function attachSquads(rows: TeamRow[]): Promise<TeamWithSquad[]> {
-  if (rows.length === 0) return [];
-  const squad = await db
-    .select({ teamId: teamPlayers.teamId, playerId: teamPlayers.playerId })
-    .from(teamPlayers)
-    .where(inArray(teamPlayers.teamId, rows.map((r) => r.id)))
-    .orderBy(asc(teamPlayers.position), asc(teamPlayers.createdAt));
-  const byTeam = new Map<string, string[]>();
-  for (const s of squad) byTeam.set(s.teamId, [...(byTeam.get(s.teamId) ?? []), s.playerId]);
-  return rows.map((r) => ({ ...r, playerIds: byTeam.get(r.id) ?? [] }));
+export async function listTeams(opts: { includeArchived?: boolean } = {}): Promise<Team[]> {
+  const { teams } = await cols();
+  const docs = await teams.find(opts.includeArchived ? {} : { archived: { $ne: true } }).sort({ nameLower: 1 }).toArray();
+  const ids = await playerIdsByTeam(docs.map((d) => d._id));
+  return docs.map((d) => toTeam(d, ids.get(d._id) ?? []));
 }
 
-export async function listTeams(opts: { includeArchived?: boolean } = {}): Promise<TeamWithSquad[]> {
-  const rows = await db
-    .select()
-    .from(teams)
-    .where(opts.includeArchived ? undefined : eq(teams.archived, false))
-    .orderBy(asc(teams.name));
-  return attachSquads(rows);
+export async function getTeam(id: string): Promise<Team | null> {
+  const { teams } = await cols();
+  const d = await teams.findOne({ _id: id });
+  if (!d) return null;
+  return toTeam(d, (await playerIdsByTeam([id])).get(id) ?? []);
 }
 
-export async function getTeam(id: string): Promise<TeamWithSquad | null> {
-  const [t] = await db.select().from(teams).where(eq(teams.id, id));
-  return t ? (await attachSquads([t]))[0] : null;
-}
-
-export async function getTeamsByIds(ids: string[]): Promise<TeamWithSquad[]> {
+export async function getTeamsByIds(ids: string[]): Promise<Team[]> {
   if (ids.length === 0) return [];
-  return attachSquads(await db.select().from(teams).where(inArray(teams.id, ids)));
+  const { teams } = await cols();
+  const docs = await teams.find({ _id: { $in: ids } }).toArray();
+  const pids = await playerIdsByTeam(docs.map((d) => d._id));
+  const byId = new Map(docs.map((d) => [d._id, d]));
+  return ids.map((id) => byId.get(id)).filter((d): d is TeamDoc => !!d).map((d) => toTeam(d, pids.get(d._id) ?? []));
 }
 
-export async function createTeam(input: NewTeam): Promise<TeamRow> {
+/** A team with its players in list order (admin team page). */
+export async function getTeamWithPlayers(id: string): Promise<{ team: Team; players: Player[] } | null> {
+  const { teams, players } = await cols();
+  const d = await teams.findOne({ _id: id });
+  if (!d) return null;
+  const ps = await players.find({ teamId: id, archived: { $ne: true } }).toArray();
+  ps.sort((a, b) => a.position - b.position || a.nameLower.localeCompare(b.nameLower));
+  return { team: toTeam(d, ps.map((p) => p._id)), players: ps.map(toPlayer) };
+}
+
+export function newTeamDoc(input: TeamInput, now = new Date()): TeamDoc {
   const name = cleanName(input.name);
   assert(name, "Team name is required.");
-  const [{ n }] = await db.select({ n: count() }).from(teams);
-  const [t] = await db
-    .insert(teams)
-    .values({
-      name,
-      shortName: (input.shortName || suggestShortName(name)).toUpperCase().slice(0, 4),
-      colour: input.colour ?? TEAM_COLOURS[n % TEAM_COLOURS.length].key,
-      icon: input.icon ?? TEAM_ICON_KEYS[n % TEAM_ICON_KEYS.length],
-      category: input.category ?? "open",
-      ageGroup: input.ageGroup ?? "open",
-    })
-    .returning();
-  return t;
+  const count = TEAM_COLOURS.length;
+  const hash = [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+  return {
+    _id: newId(),
+    name,
+    nameLower: name.toLowerCase(),
+    shortName: (input.shortName?.trim() || suggestShortName(name)).toUpperCase().slice(0, 4),
+    colour: input.colour || TEAM_COLOURS[hash % count].key,
+    icon: input.icon || TEAM_ICON_KEYS[hash % TEAM_ICON_KEYS.length],
+    logoUrl: input.logoUrl ?? null,
+    posterUrl: input.posterUrl ?? null,
+    captainId: null,
+    keeperId: null,
+    archived: false,
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
-export async function updateTeam(id: string, patch: TeamPatch): Promise<void> {
-  const next: Partial<typeof teams.$inferInsert> = { ...patch };
+export async function createTeam(input: TeamInput): Promise<Team> {
+  const { teams } = await cols();
+  const doc = newTeamDoc(input);
+  assert(!(await teams.findOne({ nameLower: doc.nameLower }, { projection: { _id: 1 } })), `There is already a team called ${doc.name}.`);
+  await teams.insertOne(doc);
+  forgetTeams();
+  return toTeam(doc, []);
+}
+
+/** A rename is copied into the side names of its matches (bumping their versions). */
+export async function updateTeam(id: string, patch: TeamPatch): Promise<Team> {
+  const { teams, matches } = await cols();
+  const cur = await teams.findOne({ _id: id });
+  assert(cur, "That team was not found.");
+  const set: Partial<TeamDoc> = { updatedAt: new Date() };
   if (patch.name !== undefined) {
-    next.name = cleanName(patch.name);
-    assert(next.name, "Team name is required.");
-  }
-  if (patch.shortName !== undefined) next.shortName = patch.shortName.toUpperCase().slice(0, 4);
-  await db.update(teams).set(next).where(eq(teams.id, id));
-}
-
-async function nextPosition(teamId: string): Promise<number> {
-  const [{ m }] = await db.select({ m: max(teamPlayers.position) }).from(teamPlayers).where(eq(teamPlayers.teamId, teamId));
-  return (m ?? 0) + 1;
-}
-
-/** The team a player currently belongs to (a player can be in at most one), or null if they're free. */
-export async function teamOfPlayer(playerId: string): Promise<{ teamId: string; teamName: string } | null> {
-  const [row] = await db
-    .select({ teamId: teams.id, teamName: teams.name })
-    .from(teamPlayers)
-    .innerJoin(teams, eq(teams.id, teamPlayers.teamId))
-    .where(eq(teamPlayers.playerId, playerId));
-  return row ?? null;
-}
-
-/**
- * Add a player to a squad. A player can only be in ONE team, so this refuses if they're already
- * in another team (remove them there first). Adding someone already in this squad is a no-op.
- */
-export async function addToSquad(teamId: string, playerId: string): Promise<void> {
-  const current = await teamOfPlayer(playerId);
-  if (current?.teamId === teamId) return;
-  if (current) {
-    const [p] = await db.select({ name: players.name }).from(players).where(eq(players.id, playerId));
-    throw new UserError(`${p?.name ?? "This player"} is already in ${current.teamName}. A player can only be in one team: remove them there first.`);
-  }
-  try {
-    await db.insert(teamPlayers).values({ teamId, playerId, position: await nextPosition(teamId) });
-  } catch (e) {
-    // Lost a race with another request: the unique index caught it.
-    if ((e as { code?: string }).code === "23505") throw new UserError("That player was just added to another team.");
-    throw e;
-  }
-}
-
-export async function removeFromSquad(teamId: string, playerId: string): Promise<void> {
-  await db.transaction(async (tx) => {
-    await tx.delete(teamPlayers).where(and(eq(teamPlayers.teamId, teamId), eq(teamPlayers.playerId, playerId)));
-    const [t] = await tx.select().from(teams).where(eq(teams.id, teamId));
-    if (t && (t.captainId === playerId || t.keeperId === playerId)) {
-      await tx
-        .update(teams)
-        .set({
-          captainId: t.captainId === playerId ? null : t.captainId,
-          keeperId: t.keeperId === playerId ? null : t.keeperId,
-        })
-        .where(eq(teams.id, teamId));
+    const name = cleanName(patch.name);
+    assert(name, "Team name is required.");
+    if (name.toLowerCase() !== cur.nameLower) {
+      assert(!(await teams.findOne({ nameLower: name.toLowerCase() }, { projection: { _id: 1 } })), `There is already a team called ${name}.`);
     }
-  });
+    set.name = name;
+    set.nameLower = name.toLowerCase();
+  }
+  if (patch.shortName !== undefined) set.shortName = (patch.shortName.trim() || suggestShortName(set.name ?? cur.name)).toUpperCase().slice(0, 4);
+  if (patch.colour !== undefined) set.colour = patch.colour;
+  if (patch.icon !== undefined) set.icon = patch.icon;
+  if (patch.logoUrl !== undefined) set.logoUrl = patch.logoUrl ?? null;
+  if (patch.posterUrl !== undefined) set.posterUrl = patch.posterUrl ?? null;
+  if (patch.archived !== undefined) set.archived = patch.archived;
+  const after = await teams.findOneAndUpdate({ _id: id }, { $set: set }, { returnDocument: "after" });
+  assert(after, "That team was not found.");
+  if (set.name && set.name !== cur.name) {
+    const now = new Date();
+    const live: ("live" | "innings-break")[] = ["live", "innings-break"];
+    for (const side of ["sideA", "sideB"] as const) {
+      // Live matches keep their version (see updatePlayer).
+      await matches.updateMany({ [`${side}.teamId`]: id, status: { $nin: live } }, { $set: { [`${side}.name`]: set.name, updatedAt: now }, $inc: { version: 1 } });
+      await matches.updateMany({ [`${side}.teamId`]: id, status: { $in: live } }, { $set: { [`${side}.name`]: set.name } });
+    }
+  }
+  forgetTeams();
+  return toTeam(after, (await playerIdsByTeam([id])).get(id) ?? []);
 }
 
-/** Tap again to clear. */
-export async function toggleCaptain(teamId: string, playerId: string): Promise<void> {
-  await db
-    .update(teams)
-    .set({ captainId: sql`case when ${teams.captainId} = ${playerId} then null else ${playerId}::uuid end` })
-    .where(eq(teams.id, teamId));
+async function isTeamUsed(id: string): Promise<boolean> {
+  const { tournaments, matches } = await cols();
+  if (await tournaments.findOne({ teamIds: id }, { projection: { _id: 1 } })) return true;
+  return !!(await matches.findOne({ $or: [{ "sideA.teamId": id }, { "sideB.teamId": id }] }, { projection: { _id: 1 } }));
 }
 
-export async function toggleKeeper(teamId: string, playerId: string): Promise<void> {
-  await db
-    .update(teams)
-    .set({ keeperId: sql`case when ${teams.keeperId} = ${playerId} then null else ${playerId}::uuid end` })
-    .where(eq(teams.id, teamId));
-}
-
-/** Default gender for new players typed into a team (a girls' team adds girls). */
-export function defaultGenderFor(category: TeamCategory): Gender | null {
-  return category === "female" ? "female" : category === "male" ? "male" : null;
-}
-
-export async function createPlayersInSquad(
-  teamId: string,
-  names: string[],
-  opts: { role?: PlayerRole; gender?: Gender | null } = {},
-): Promise<PlayerRow[]> {
-  const [team] = await db.select().from(teams).where(eq(teams.id, teamId));
-  assert(team, "Team not found.");
-  const gender = opts.gender === undefined ? defaultGenderFor(team.category) : opts.gender;
-  return db.transaction(async (tx) => {
-    const created = await createPlayers(
-      names.map((name) => ({ name, role: opts.role, gender })),
-      tx,
-    );
-    const [{ m }] = await tx.select({ m: max(teamPlayers.position) }).from(teamPlayers).where(eq(teamPlayers.teamId, teamId));
-    if (created.length)
-      await tx.insert(teamPlayers).values(created.map((p, i) => ({ teamId, playerId: p.id, position: (m ?? 0) + i + 1 })));
-    return created;
-  });
-}
-
-export async function isTeamUsed(id: string): Promise<boolean> {
-  const [inDivision] = await db.select({ one: sql<number>`1` }).from(divisionTeams).where(eq(divisionTeams.teamId, id)).limit(1);
-  if (inDivision) return true;
-  const [inMatch] = await db
-    .select({ one: sql<number>`1` })
-    .from(matches)
-    .where(or(eq(matches.teamAId, id), eq(matches.teamBId, id)))
-    .limit(1);
-  return !!inMatch;
-}
-
-/** Teams in a tournament or match are archived; unused teams are deleted (players stay in the pool). */
+/** Archived when any tournament or match uses it; otherwise deleted (its players become team-less). */
 export async function removeTeam(id: string): Promise<"deleted" | "archived"> {
+  const { teams, players } = await cols();
+  const cur = await teams.findOne({ _id: id });
+  assert(cur, "That team was not found.");
+  forgetTeams();
   if (await isTeamUsed(id)) {
-    await db.update(teams).set({ archived: true }).where(eq(teams.id, id));
+    await teams.updateOne({ _id: id }, { $set: { archived: true, updatedAt: new Date() } });
     return "archived";
   }
-  await db.delete(teams).where(eq(teams.id, id));
+  await players.updateMany({ teamId: id }, { $set: { teamId: null, updatedAt: new Date() } });
+  await teams.deleteOne({ _id: id });
   return "deleted";
 }
 
-/** Eligibility issues for each squad player against the team's classification. */
-export async function squadEligibility(team: TeamWithSquad, cutoffDate = todayIso()): Promise<Record<string, EligibilityIssue[]>> {
-  if (team.playerIds.length === 0) return {};
-  const rows = await db
-    .select({ id: players.id, gender: players.gender, dateOfBirth: players.dateOfBirth })
-    .from(players)
-    .where(inArray(players.id, team.playerIds));
-  const out: Record<string, EligibilityIssue[]> = {};
-  for (const p of rows) {
-    const issues = eligibilityIssues(p, team, cutoffDate);
-    if (issues.length) out[p.id] = issues;
+async function toggleRole(teamId: string, playerId: string, field: "captainId" | "keeperId"): Promise<Team> {
+  const { teams, players } = await cols();
+  const team = await teams.findOne({ _id: teamId });
+  assert(team, "That team was not found.");
+  const p = await players.findOne({ _id: playerId }, { projection: { teamId: 1 } });
+  assert(p && p.teamId === teamId, "That player is not in this team.");
+  const next = team[field] === playerId ? null : playerId;
+  await teams.updateOne({ _id: teamId }, { $set: { [field]: next, updatedAt: new Date() } });
+  return (await getTeam(teamId)) as Team;
+}
+
+export const toggleCaptain = (teamId: string, playerId: string) => toggleRole(teamId, playerId, "captainId");
+export const toggleKeeper = (teamId: string, playerId: string) => toggleRole(teamId, playerId, "keeperId");
+
+/** Adds new players at the end of the team list. */
+export async function createPlayersInTeam(teamId: string, names: string[], opts: { role?: PlayerRole } = {}): Promise<Player[]> {
+  const { teams, players } = await cols();
+  assert(await teams.findOne({ _id: teamId }, { projection: { _id: 1 } }), "That team was not found.");
+  const clean = names.map(cleanName).filter(Boolean);
+  assert(clean.length > 0, "Type at least one name.");
+  let pos = await nextPosition(teamId);
+  const now = new Date();
+  const docs = clean.map((name) => newPlayerDoc({ name, teamId, role: opts.role }, pos++, now));
+  await players.insertMany(docs);
+  return docs.map(toPlayer);
+}
+
+async function clearRolesOf(teamId: string, playerId: string): Promise<void> {
+  const { teams } = await cols();
+  const now = new Date();
+  await teams.updateOne({ _id: teamId, captainId: playerId }, { $set: { captainId: null, updatedAt: now } });
+  await teams.updateOne({ _id: teamId, keeperId: playerId }, { $set: { keeperId: null, updatedAt: now } });
+}
+
+/**
+ * Puts an existing player into this team. A player in another team is refused with a
+ * ConflictError unless `move` is set (one team per player).
+ */
+export async function addPlayerToTeam(teamId: string, playerId: string, opts: { move?: boolean } = {}): Promise<{ movedFrom: string | null }> {
+  const { teams, players } = await cols();
+  assert(await teams.findOne({ _id: teamId }, { projection: { _id: 1 } }), "That team was not found.");
+  const p = await players.findOne({ _id: playerId });
+  assert(p, "That player was not found.");
+  if (p.teamId === teamId) {
+    if (p.archived) await players.updateOne({ _id: playerId }, { $set: { archived: false, updatedAt: new Date() } });
+    return { movedFrom: null };
   }
-  return out;
+  if (p.teamId && !opts.move) {
+    const other = await teams.findOne({ _id: p.teamId }, { projection: { name: 1 } });
+    throw new ConflictError(`${p.name} is already in ${other?.name ?? "another team"}.`);
+  }
+  const from = p.teamId;
+  if (from) await clearRolesOf(from, playerId);
+  // Guard on the old teamId so two concurrent moves can't both succeed.
+  const r = await players.updateOne(
+    { _id: playerId, teamId: from },
+    { $set: { teamId, position: await nextPosition(teamId), archived: false, updatedAt: new Date() } },
+  );
+  assert(r.matchedCount === 1, "That player was just changed by someone else. Please try again.");
+  return { movedFrom: from };
+}
+
+export async function removePlayerFromTeam(teamId: string, playerId: string): Promise<void> {
+  const { players } = await cols();
+  const r = await players.updateOne({ _id: playerId, teamId }, { $set: { teamId: null, updatedAt: new Date() } });
+  assert(r.matchedCount === 1, "That player is not in this team.");
+  await clearRolesOf(teamId, playerId);
+}
+
+export async function reorderTeam(teamId: string, playerIds: string[]): Promise<void> {
+  const { players } = await cols();
+  const now = new Date();
+  const ops = playerIds.map((id, i) => ({
+    updateOne: { filter: { _id: id, teamId }, update: { $set: { position: i, updatedAt: now } } },
+  }));
+  if (ops.length) await players.bulkWrite(ops, { ordered: false });
 }
