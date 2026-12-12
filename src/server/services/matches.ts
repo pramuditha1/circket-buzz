@@ -1,10 +1,11 @@
-import type { Filter, Sort } from "mongodb";
+import type { Filter } from "mongodb";
 import type { FixtureView } from "@/contracts/models";
 import { cols } from "@/db/collections";
 import type { MatchDoc } from "@/db/types";
 import type { MatchData } from "@/domain/stats";
 import type { MatchStatus } from "@/domain/types";
 import { toFixture } from "./mappers";
+import { fixtureOrder } from "./tables";
 
 export async function getMatch(id: string): Promise<MatchDoc | null> {
   const { matches } = await cols();
@@ -29,24 +30,30 @@ export function matchFilter(f: MatchListFilter): Filter<MatchDoc> {
   return q;
 }
 
-export function matchSort(order: MatchListFilter["order"]): Sort {
-  return order === "recent" ? { updatedAt: -1 } : { tournamentId: 1, matchNo: 1, scheduledAt: 1, createdAt: 1 };
+/**
+ * "recent": last updated first (Mongo sort + limit). "fixture" (default): live first, then by
+ * time with no-time LAST, then round, then match number — sorted here because Mongo puts nulls first.
+ */
+async function findOrdered(f: MatchListFilter, projection: Record<string, 0>): Promise<MatchDoc[]> {
+  const { matches } = await cols();
+  if (f.order === "recent") {
+    let c = matches.find(matchFilter(f), { projection }).sort({ updatedAt: -1 });
+    if (f.limit) c = c.limit(f.limit);
+    return c.toArray();
+  }
+  const all = (await matches.find(matchFilter(f), { projection }).toArray()).sort(fixtureOrder);
+  return f.limit ? all.slice(0, f.limit) : all;
 }
 
 /** Full match docs (server-side). */
 export async function listMatches(f: MatchListFilter = {}): Promise<MatchDoc[]> {
-  const { matches } = await cols();
-  let c = matches.find(matchFilter(f), { projection: { appliedEventIds: 0 } }).sort(matchSort(f.order));
-  if (f.limit) c = c.limit(f.limit);
-  return c.toArray();
+  return findOrdered(f, { appliedEventIds: 0 });
 }
 
 /** Lightweight fixture views (no innings) for admin lists. */
 export async function listFixtures(f: MatchListFilter = {}): Promise<FixtureView[]> {
-  const { matches } = await cols();
-  let c = matches.find(matchFilter(f), { projection: { innings: 0, appliedEventIds: 0, playerNames: 0 } }).sort(matchSort(f.order));
-  if (f.limit) c = c.limit(f.limit);
-  return (await c.toArray()).map((d) => toFixture({ ...d, innings: [], appliedEventIds: [] } as MatchDoc));
+  const docs = await findOrdered(f, { innings: 0, appliedEventIds: 0, playerNames: 0 });
+  return docs.map((d) => toFixture({ ...d, innings: [], appliedEventIds: [] } as MatchDoc));
 }
 
 /** Mapper for the stats/table functions in src/domain/stats.ts. */

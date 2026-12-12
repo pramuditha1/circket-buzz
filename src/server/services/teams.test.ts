@@ -80,4 +80,22 @@ describe("teams and players", () => {
     const u = await updateTeam(t.id, { name: "SR Sharks", colour: "ocean", logoUrl: "/teams/logos/sharks.webp" });
     expect(u).toMatchObject({ name: "SR Sharks", colour: "ocean", logoUrl: "/teams/logos/sharks.webp" });
   });
+
+  it("AC-08: refuses a duplicate name in the same team (case-insensitive, trimmed); other teams may share it", async () => {
+    const ninjas = await createTeam({ name: "SR Ninjas" });
+    const stars = await createTeam({ name: "SR Stars" });
+    const [thanura] = await createPlayersInTeam(ninjas.id, ["Thanura"]);
+    await expect(createPlayersInTeam(ninjas.id, ["Vian", "  thanura "])).rejects.toThrow('"Thanura" is already in this team.');
+    await expect(createPlayersInTeam(ninjas.id, ["Vian", "vian"])).rejects.toThrow(/twice/);
+    expect((await getTeam(ninjas.id))!.playerIds).toEqual([thanura.id]); // nothing half-added
+    await expect(createPlayer({ name: "THANURA", teamId: ninjas.id })).rejects.toThrow(/already in this team/);
+    // Different people in different teams
+    const [f] = await createPlayersInTeam(stars.id, ["Thanura (F)", "Thanura"]);
+    expect(f.name).toBe("Thanura (F)");
+    // Moving a same-named player in, or renaming into a clash, is refused too
+    const starsThanura = (await listPlayers({ teamId: stars.id })).find((p) => p.name === "Thanura")!;
+    await expect(addPlayerToTeam(ninjas.id, starsThanura.id, { move: true })).rejects.toThrow(/already in this team/);
+    await expect(updatePlayer(f.id, { name: "thanura" })).rejects.toThrow(/already in this team/);
+    await expect(updatePlayer(thanura.id, { name: "Thanura", jerseyNo: 9 })).resolves.toMatchObject({ jerseyNo: 9 });
+  });
 });

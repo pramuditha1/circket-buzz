@@ -28,6 +28,7 @@ import { toPlayer, toTournament } from "@/server/services/mappers";
 import { getLeaderboards, getPlayerProfile } from "@/server/services/stats";
 import { listTournaments } from "@/server/services/tournaments";
 import { getRuntimeSettings } from "@/server/services/settings";
+import { fixtureOrder, tableFilter } from "@/server/services/tables";
 import { shortHash } from "@/server/http";
 import { getMatchDoc, getMatchDocs, getTeamsMap, microCache } from "./cache";
 
@@ -175,10 +176,10 @@ export async function loadPublicLive(): Promise<PublicLive> {
     const [{ pollMs }, teams, tNames] = await Promise.all([getRuntimeSettings(), getTeamsMap(), tournamentNames()]);
     const [live, upcoming, recent] = await Promise.all([
       getMatchDocs({ status: { $in: [...LIVE_STATUSES] } }, { sort: { updatedAt: -1 }, limit: 20 }),
-      getMatchDocs({ status: "scheduled", "sideA.teamId": { $type: "string" }, "sideB.teamId": { $type: "string" } }, {
-        sort: { scheduledAt: 1, tournamentId: 1, matchNo: 1 },
-        limit: 12,
-      }),
+      // No Mongo sort/limit here: matches without a time must sort LAST (Mongo puts nulls first).
+      getMatchDocs({ status: "scheduled", "sideA.teamId": { $type: "string" }, "sideB.teamId": { $type: "string" } }).then((d) =>
+        d.sort(fixtureOrder).slice(0, 12),
+      ),
       getMatchDocs({ status: { $in: ["completed", "abandoned"] } }, { sort: { updatedAt: -1 }, limit: 12 }),
     ]);
     const all = [...live, ...upcoming, ...recent];
@@ -216,17 +217,19 @@ export async function loadPublicTournament(id: string): Promise<PublicTournament
     const teamNames: Record<string, string> = {};
     for (const tid of t.teamIds) teamNames[tid] = teams.get(tid)?.name ?? "Team";
     const view = toTournament(t);
+    // R-TBL-02 / AC-41: knockout matches never count (same rule as every other table).
+    const filter = tableFilter(t, docs);
     const tables: PublicTournament["tables"] = t.groups.length
       ? t.groups.map((g) => ({
           groupName: g.name,
           rows: pointsTable(
             g.teamIds,
-            data.filter((m, i) => docs[i].groupName === g.name),
+            data.filter((_, i) => filter.group(g.name)(docs[i])),
             view.points,
             { teamNames },
           ),
         }))
-      : [{ groupName: null, rows: pointsTable(t.teamIds, data, view.points, { teamNames }) }];
+      : [{ groupName: null, rows: pointsTable(t.teamIds, data.filter((_, i) => filter.league(docs[i])), view.points, { teamNames }) }];
     return {
       id: t._id,
       version: `${t.updatedAt.getTime().toString(36)}-${versionOf(docs)}`,
@@ -284,8 +287,8 @@ export async function listPublicMatches(f: { tournamentId?: string; teamId?: str
     const q: Record<string, unknown> = {};
     if (f.tournamentId) q.tournamentId = f.tournamentId;
     if (f.teamId) q.$or = [{ "sideA.teamId": f.teamId }, { "sideB.teamId": f.teamId }];
-    const [teams, tNames, docs] = await Promise.all([getTeamsMap(), tournamentNames(), getMatchDocs(q, { sort: { scheduledAt: 1, matchNo: 1, createdAt: 1 }, limit: 200 })]);
-    return docs.map((d) => toCard(d, teams, tNames));
+    const [teams, tNames, docs] = await Promise.all([getTeamsMap(), tournamentNames(), getMatchDocs(q)]);
+    return docs.sort(fixtureOrder).slice(0, 200).map((d) => toCard(d, teams, tNames));
   });
 }
 

@@ -131,15 +131,37 @@ export async function updateTournament(id: string, patch: TournamentPatch): Prom
     set.rules = normalizeRules(patch.rules);
     checkRules(set.rules);
   }
-  const { tournaments, matches } = await cols();
+  const { tournaments } = await cols();
   await tournaments.updateOne({ _id: id }, { $set: set });
-  if (set.rules) {
-    const now = new Date();
-    const sched = await matches.find({ tournamentId: id, status: "scheduled" }, { projection: { _id: 1 } }).toArray();
-    await matches.updateMany({ tournamentId: id, status: "scheduled" }, { $set: { rules: set.rules, updatedAt: now }, $inc: { version: 1 } });
-    sched.forEach((m) => forgetMatch(m._id));
-  }
+  if (set.rules) await propagateRules(id, cur.rules, set.rules);
   return toTournament({ ...cur, ...set } as TournamentDoc);
+}
+
+const sameValue = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/**
+ * AC-13: a tournament rules change reaches its SCHEDULED matches key by key. Only the keys that
+ * changed are written, and a match that overrode a key itself (its value differs from the old
+ * tournament value) keeps its own value.
+ */
+async function propagateRules(tournamentId: string, oldRules: MatchRules, newRules: MatchRules): Promise<string[]> {
+  const keys = (Object.keys({ ...oldRules, ...newRules }) as (keyof MatchRules)[]).filter((k) => !sameValue(oldRules[k], newRules[k]));
+  if (!keys.length) return [];
+  const { matches } = await cols();
+  const sched = await matches.find({ tournamentId, status: "scheduled" }, { projection: { _id: 1, version: 1, rules: 1 } }).toArray();
+  const changed: string[] = [];
+  const now = new Date();
+  for (const m of sched) {
+    const set: Record<string, unknown> = {};
+    for (const k of keys) if (sameValue(m.rules?.[k], oldRules[k])) set[`rules.${k}`] = newRules[k] ?? null;
+    if (!Object.keys(set).length) continue;
+    const r = await matches.updateOne({ _id: m._id, version: m.version, status: "scheduled" }, { $set: { ...set, updatedAt: now }, $inc: { version: 1 } });
+    if (r.modifiedCount) {
+      changed.push(m._id);
+      forgetMatch(m._id);
+    }
+  }
+  return changed;
 }
 
 /** Only while no match has started; deletes its scheduled matches too. */

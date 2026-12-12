@@ -18,7 +18,7 @@ interface NavItem {
 
 const GUEST_NAV: NavItem[] = [
   { href: "/", label: "Home", Icon: House },
-  { href: "/tournaments", label: "Tournaments", short: "Cups", Icon: Trophy },
+  { href: "/tournaments", label: "Tournaments", short: "Leagues", Icon: Trophy },
   { href: "/teams", label: "Teams", Icon: Shield },
   { href: "/stats", label: "Stats", Icon: ChartColumn },
 ];
@@ -26,7 +26,7 @@ const GUEST_NAV: NavItem[] = [
 const ADMIN_NAV: NavItem[] = [
   { href: "/admin", label: "Admin home", short: "Admin", Icon: LayoutDashboard },
   { href: "/admin/teams", label: "Teams", Icon: Shield },
-  { href: "/admin/tournaments", label: "Tournaments", short: "Cups", Icon: Trophy },
+  { href: "/admin/tournaments", label: "Tournaments", short: "Leagues", Icon: Trophy },
   { href: "/admin/users", label: "Users", Icon: Users },
   { href: "/admin/settings", label: "Settings", Icon: Settings },
 ];

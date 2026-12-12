@@ -2,7 +2,7 @@ import type { Player, PlayerInput, PlayerPatch } from "@/contracts/models";
 import { cols } from "@/db/collections";
 import { newId } from "@/db/ids";
 import type { PlayerDoc } from "@/db/types";
-import { assert } from "./errors";
+import { UserError, assert } from "./errors";
 import { toPlayer } from "./mappers";
 
 const LIVE: ("live" | "innings-break")[] = ["live", "innings-break"];
@@ -57,6 +57,27 @@ export async function nextPosition(teamId: string): Promise<number> {
   return last.length ? last[0].position + 1 : 0;
 }
 
+/**
+ * R-ENT-05 / AC-08: two players in the SAME team can't share a name (case-insensitive, trimmed).
+ * Different teams may ("Thanura" in Ninjas and "Thanura (F)" in Stars are different people).
+ * Also refuses the same name twice in one pasted list.
+ */
+export async function assertNamesFreeInTeam(teamId: string, names: string[], exceptPlayerId?: string): Promise<void> {
+  const seen = new Set<string>();
+  for (const n of names) {
+    const key = cleanName(n).toLowerCase();
+    if (seen.has(key)) throw new UserError(`"${cleanName(n)}" is in the list twice.`);
+    seen.add(key);
+  }
+  if (!seen.size) return;
+  const { players } = await cols();
+  const clash = await players.findOne(
+    { teamId, archived: { $ne: true }, nameLower: { $in: [...seen] }, ...(exceptPlayerId ? { _id: { $ne: exceptPlayerId } } : {}) },
+    { projection: { name: 1 } },
+  );
+  if (clash) throw new UserError(`"${clash.name}" is already in this team.`);
+}
+
 export function newPlayerDoc(input: PlayerInput, position: number, now = new Date()): PlayerDoc {
   const name = cleanName(input.name);
   assert(name, "Player name is required.");
@@ -79,7 +100,10 @@ export function newPlayerDoc(input: PlayerInput, position: number, now = new Dat
 
 export async function createPlayer(input: PlayerInput): Promise<Player> {
   const { players, teams } = await cols();
-  if (input.teamId) assert(await teams.findOne({ _id: input.teamId }, { projection: { _id: 1 } }), "That team was not found.");
+  if (input.teamId) {
+    assert(await teams.findOne({ _id: input.teamId }, { projection: { _id: 1 } }), "That team was not found.");
+    await assertNamesFreeInTeam(input.teamId, [input.name]);
+  }
   const doc = newPlayerDoc(input, input.teamId ? await nextPosition(input.teamId) : 0);
   await players.insertOne(doc);
   return toPlayer(doc);
@@ -94,6 +118,7 @@ export async function updatePlayer(id: string, patch: PlayerPatch): Promise<Play
   if (patch.name !== undefined) {
     const name = cleanName(patch.name);
     assert(name, "Player name is required.");
+    if (cur.teamId && name.toLowerCase() !== cur.nameLower) await assertNamesFreeInTeam(cur.teamId, [name], id);
     set.name = name;
     set.nameLower = name.toLowerCase();
   }

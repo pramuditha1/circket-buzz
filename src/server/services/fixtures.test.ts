@@ -6,7 +6,8 @@ import { addFixture, createFriendly, createGroupMatches, defaultRound, deleteFix
 import { getMatch, listFixtures } from "./matches";
 import { syncTournamentSlots } from "./progression";
 import { applyMatchEvents } from "./scoring";
-import { createTournament, deleteTournament, getTournament, setGroups } from "./tournaments";
+import { createTournament, deleteTournament, getTournament, setGroups, updateTournament } from "./tournaments";
+import { defaultMatchRules } from "@/domain/defaults";
 
 setupTestDb();
 
@@ -155,5 +156,30 @@ describe("progression", () => {
     // idempotent
     const again = await syncTournamentSlots(id);
     expect(again.changed).toEqual([]);
+  });
+});
+
+describe("tournament rules reach scheduled matches key by key (AC-13)", () => {
+  it("keeps per-match overrides and leaves started matches alone", async () => {
+    const a = await teamWithPlayers("Stars", 4);
+    const b = await teamWithPlayers("Kings", 4);
+    const rules = defaultMatchRules(6, 8);
+    const { id } = await createTournament({ name: "Fathers", rules, teamIds: [a.id, b.id] }, ADMIN);
+    const sides = { sideA: { kind: "team" as const, teamId: a.id }, sideB: { kind: "team" as const, teamId: b.id } };
+    const plain = await addFixture(id, { stage: "League", ...sides }, ADMIN);
+    const short = await addFixture(id, { stage: "League", ...sides, rules: { oversPerInnings: 4 } }, ADMIN);
+    const started = await addFixture(id, { stage: "League", ...sides }, ADMIN);
+    await new TestScorer(started.id).send("start", {
+      tossWinnerId: a.id,
+      tossDecision: "bat",
+      playingXi: { [a.id]: a.players.slice(0, 2), [b.id]: b.players.slice(0, 2) },
+    });
+    expect((await getMatch(short.id))!.rules.oversPerInnings).toBe(4);
+
+    await updateTournament(id, { rules: { ...rules, oversPerInnings: 8, wideRuns: 2 } });
+    expect((await getMatch(plain.id))!.rules).toMatchObject({ oversPerInnings: 8, wideRuns: 2 });
+    expect((await getMatch(short.id))!.rules).toMatchObject({ oversPerInnings: 4, wideRuns: 2 });
+    expect((await getMatch(started.id))!.rules).toMatchObject({ oversPerInnings: 6, wideRuns: 1 });
+    expect((await getTournament(id))!.rules).toMatchObject({ oversPerInnings: 8, wideRuns: 2 });
   });
 });

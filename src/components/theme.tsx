@@ -11,14 +11,15 @@ const KEY = "crease-theme";
 const EVENT = "crease-theme-change";
 
 /** Runs in <head> before first paint so there's no light/dark flash. Keep in sync with `applyTheme`. */
-export const THEME_SCRIPT = `(function(){try{var p=localStorage.getItem("${KEY}")||"system";var d=p==="dark"||(p==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.setAttribute("data-theme",d?"dark":"light")}catch(e){}})()`;
+export const THEME_SCRIPT = `(function(){try{var p=localStorage.getItem("${KEY}")||"light";var d=p==="dark"||(p==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.setAttribute("data-theme",d?"dark":"light")}catch(e){}})()`;
 
 function readPref(): ThemePref {
   try {
     const v = localStorage.getItem(KEY);
-    return v === "light" || v === "dark" ? v : "system";
+    // Default is light: easier to read in sunlight at the ground. "system" stays available.
+    return v === "dark" || v === "system" ? v : "light";
   } catch {
-    return "system";
+    return "light";
   }
 }
 
@@ -54,7 +55,7 @@ function subscribe(cb: () => void) {
 }
 
 export function useThemePref(): ThemePref {
-  return useSyncExternalStore(subscribe, readPref, () => "system");
+  return useSyncExternalStore(subscribe, readPref, () => "light");
 }
 
 function subscribeToThemeAttr(cb: () => void) {

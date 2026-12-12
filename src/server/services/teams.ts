@@ -9,7 +9,7 @@ import { TEAM_COLOURS } from "@/lib/palette";
 import { forgetTeams } from "@/server/public/cache";
 import { ConflictError, assert } from "./errors";
 import { toPlayer, toTeam } from "./mappers";
-import { cleanName, newPlayerDoc, nextPosition } from "./players";
+import { assertNamesFreeInTeam, cleanName, newPlayerDoc, nextPosition } from "./players";
 
 async function playerIdsByTeam(teamIds: string[]): Promise<Map<string, string[]>> {
   const { players } = await cols();
@@ -163,6 +163,7 @@ export async function createPlayersInTeam(teamId: string, names: string[], opts:
   assert(await teams.findOne({ _id: teamId }, { projection: { _id: 1 } }), "That team was not found.");
   const clean = names.map(cleanName).filter(Boolean);
   assert(clean.length > 0, "Type at least one name.");
+  await assertNamesFreeInTeam(teamId, clean);
   let pos = await nextPosition(teamId);
   const now = new Date();
   const docs = clean.map((name) => newPlayerDoc({ name, teamId, role: opts.role }, pos++, now));
@@ -194,6 +195,7 @@ export async function addPlayerToTeam(teamId: string, playerId: string, opts: { 
     const other = await teams.findOne({ _id: p.teamId }, { projection: { name: 1 } });
     throw new ConflictError(`${p.name} is already in ${other?.name ?? "another team"}.`);
   }
+  await assertNamesFreeInTeam(teamId, [p.name], playerId);
   const from = p.teamId;
   if (from) await clearRolesOf(from, playerId);
   // Guard on the old teamId so two concurrent moves can't both succeed.
