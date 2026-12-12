@@ -1,23 +1,30 @@
 "use client";
 
-import { ClipboardList, Plus, UserPlus } from "lucide-react";
-import { useId, useRef, useState } from "react";
-import { ROLE_OPTIONS } from "@/components/pickers";
+import { ClipboardPaste, Plus, UserRoundPlus } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { ChoiceTiles, Segmented } from "@/components/ui/choice";
-import { Input, Textarea } from "@/components/ui/misc";
+import { FieldLabel, Input, Textarea } from "@/components/ui/misc";
 import { Modal } from "@/components/ui/modal";
-import type { PlayerRole } from "@/domain/types";
-import { plural } from "@/lib/utils";
 
-/** Split pasted text (one per line, or comma separated) into unique names. */
-export function parseNameList(text: string): string[] {
+export interface QuickAddOther {
+  id: string;
+  name: string;
+  teamId: string | null;
+  teamName: string | null;
+}
+
+/** Split pasted text (one per line, or comma separated) into unique names; strips "1." / "-" bullets. */
+export function parseNames(text: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of text.split(/[\n,;]+/)) {
-    const name = raw.replace(/^\s*(?:\d+[.)]|[-*•])\s*/, "").replace(/\s+/g, " ").trim();
-    if (name && !seen.has(name.toLowerCase())) {
-      seen.add(name.toLowerCase());
+    const name = raw
+      .replace(/^\s*(?:\d+[.)]|[-*•])\s*/, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const key = name.toLowerCase();
+    if (name && !seen.has(key)) {
+      seen.add(key);
       out.push(name);
     }
   }
@@ -25,138 +32,195 @@ export function parseNameList(text: string): string[] {
 }
 
 /**
- * The only typing in the player flow: a name. Press Enter to add; focus stays
- * in the box so you can rattle off a whole squad.
+ * Type a name + Enter to add a player. Shows players from other teams whose names match
+ * (so "Move here" is one tap), plus "Paste a list" and "Guest player" for match day.
  */
 export function QuickAddBar({
+  teamName,
+  others,
+  disabled,
   onAdd,
-  placeholder = "Type a player name and press Enter",
-  onPasteList,
+  onAddMany,
+  onAddGuest,
+  onPickOther,
 }: {
-  onAdd: (name: string, role: PlayerRole) => Promise<boolean | void> | boolean | void;
-  placeholder?: string;
-  onPasteList?: () => void;
+  teamName: string;
+  others: QuickAddOther[];
+  disabled?: boolean;
+  /** Return true when the name was taken (the box is then cleared). */
+  onAdd: (name: string) => boolean;
+  onAddMany: (names: string[]) => void;
+  onAddGuest: (name: string) => void;
+  onPickOther: (p: QuickAddOther) => void;
 }) {
   const [name, setName] = useState("");
-  const [role, setRole] = useState<PlayerRole>("allrounder");
-  const [busy, setBusy] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const id = useId();
+  const [pasting, setPasting] = useState(false);
+  const [guest, setGuest] = useState(false);
 
-  async function submit() {
-    const n = name.trim();
-    if (!n || busy) return;
-    setBusy(true);
-    const ok = await onAdd(n, role);
-    setBusy(false);
-    if (ok !== false) setName("");
-    inputRef.current?.focus();
+  const q = name.trim().toLowerCase();
+  const matches = q.length >= 2 ? others.filter((o) => o.name.toLowerCase().includes(q)).slice(0, 3) : [];
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (onAdd(name)) setName("");
   }
 
   return (
-    <form
-      className="flex flex-col gap-3 rounded-3xl border border-border bg-surface p-3 shadow-card sm:p-4"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void submit();
-      }}
-    >
-      <div className="flex gap-2">
-        <label htmlFor={id} className="sr-only">
-          New player name
-        </label>
-        <div className="relative flex-1">
-          <UserPlus className="pointer-events-none absolute top-1/2 left-3.5 size-5 -translate-y-1/2 text-muted-foreground" />
+    <>
+      <form onSubmit={submit}>
+        <FieldLabel htmlFor="quick-add">Add a player to {teamName}</FieldLabel>
+        <div className="flex gap-2">
           <Input
-            id={id}
-            ref={inputRef}
+            id="quick-add"
+            placeholder="Type a name, press Enter"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder={placeholder}
             autoComplete="off"
-            enterKeyHint="done"
-            className="pl-11"
+            autoCapitalize="words"
+            enterKeyHint="enter"
           />
+          <Button type="submit" size="icon" className="size-12" aria-label="Add player" disabled={disabled || !name.trim()}>
+            <Plus className="size-6" />
+          </Button>
         </div>
-        <Button type="submit" size="icon" className="size-12" aria-label="Add player" disabled={!name.trim() || busy}>
-          <Plus className="size-6" />
-        </Button>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Segmented label="Role for new players" value={role} onChange={setRole} options={ROLE_OPTIONS} compact />
-        {onPasteList && (
-          <Button variant="ghost" size="sm" onClick={onPasteList}>
-            <ClipboardList className="size-4" /> Paste a list
-          </Button>
-        )}
-      </div>
-    </form>
-  );
-}
+      </form>
 
-/** Paste a list of names (from WhatsApp, Excel, etc.) and add them all at once. */
-export function BulkAddModal({
-  open,
-  onOpenChange,
-  onSubmit,
-  title = "Paste a list of players",
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onSubmit: (names: string[], role: PlayerRole) => Promise<boolean | void> | boolean | void;
-  title?: string;
-}) {
-  const [text, setText] = useState("");
-  const [role, setRole] = useState<PlayerRole>("allrounder");
-  const [busy, setBusy] = useState(false);
-  const names = parseNameList(text);
-
-  async function submit() {
-    if (names.length === 0) return;
-    setBusy(true);
-    const ok = await onSubmit(names, role);
-    setBusy(false);
-    if (ok !== false) {
-      setText("");
-      onOpenChange(false);
-    }
-  }
-
-  return (
-    <Modal
-      open={open}
-      onOpenChange={onOpenChange}
-      title={title}
-      description="One name per line, or separated by commas. Numbers and bullets are removed for you."
-      footer={
-        <>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button onClick={submit} disabled={names.length === 0 || busy}>
-            <UserPlus className="size-5" /> Add {names.length > 0 ? plural(names.length, "player") : "players"}
-          </Button>
-        </>
-      }
-    >
-      <Textarea
-        aria-label="Player names"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        placeholder={"1. Kusal Mendis\n2. Pathum Nissanka\n3. Wanindu Hasaranga"}
-        autoFocus
-      />
-      {names.length > 0 && (
-        <ul className="mt-3 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto" aria-label="Names found">
-          {names.map((n) => (
-            <li key={n} className="rounded-full bg-primary-soft px-2.5 py-1 text-xs font-medium text-primary-soft-foreground">
-              {n}
+      {matches.length > 0 && (
+        <ul className="mt-2 flex flex-col gap-1" aria-label="Players with a similar name">
+          {matches.map((m) => (
+            <li key={m.id}>
+              <button
+                type="button"
+                onClick={() => {
+                  onPickOther(m);
+                  setName("");
+                }}
+                className="flex min-h-12 w-full items-center gap-2 rounded-xl bg-surface-muted px-3 text-left text-[15px] hover:brightness-95"
+              >
+                <span className="min-w-0 flex-1 truncate">
+                  <strong className="font-semibold">{m.name}</strong>
+                  <span className="text-muted-foreground"> · {m.teamName ?? "no team"}</span>
+                </span>
+                <span className="shrink-0 font-semibold text-primary">{m.teamId ? "Move here" : "Add here"}</span>
+              </button>
             </li>
           ))}
         </ul>
       )}
-      <p className="mt-5 mb-2 text-sm font-semibold">Role for everyone (you can change each later)</p>
-      <ChoiceTiles label="Role" value={role} onChange={setRole} options={ROLE_OPTIONS} size="sm" />
+
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <Button variant="soft" onClick={() => setPasting(true)} className="h-12">
+          <ClipboardPaste className="size-4" />
+          Paste a list
+        </Button>
+        <Button variant="soft" onClick={() => setGuest(true)} className="h-12">
+          <UserRoundPlus className="size-4" />
+          Guest player
+        </Button>
+      </div>
+
+      <BulkAddModal
+        open={pasting}
+        onOpenChange={setPasting}
+        teamName={teamName}
+        onAdd={(names) => {
+          onAddMany(names);
+          setPasting(false);
+        }}
+      />
+      <GuestModal
+        open={guest}
+        onOpenChange={setGuest}
+        teamName={teamName}
+        onAdd={(n) => {
+          onAddGuest(n);
+          setGuest(false);
+        }}
+      />
+    </>
+  );
+}
+
+export function BulkAddModal({
+  open,
+  onOpenChange,
+  teamName,
+  onAdd,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  teamName: string;
+  onAdd: (names: string[]) => void;
+}) {
+  const [text, setText] = useState("");
+  const names = parseNames(text);
+  return (
+    <Modal
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Paste a list of names"
+      description={`One name per line (or separated by commas). They all join ${teamName}.`}
+      footer={
+        <Button
+          size="lg"
+          className="w-full"
+          disabled={names.length === 0}
+          onClick={() => {
+            onAdd(names);
+            setText("");
+          }}
+        >
+          {names.length === 0 ? "Add players" : `Add ${names.length === 1 ? "1 player" : `${names.length} players`}`}
+        </Button>
+      }
+    >
+      <Textarea
+        aria-label="Player names"
+        placeholder={"Kasun\nNimal\nThanura"}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        className="min-h-56"
+        autoFocus
+      />
+    </Modal>
+  );
+}
+
+function GuestModal({
+  open,
+  onOpenChange,
+  teamName,
+  onAdd,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  teamName: string;
+  onAdd: (name: string) => void;
+}) {
+  const [name, setName] = useState("");
+  const submit = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const n = name.replace(/\s+/g, " ").trim();
+    if (!n) return;
+    onAdd(n);
+    setName("");
+  };
+  return (
+    <Modal
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Add a guest player"
+      description={`Someone playing for ${teamName} today who is not on the list. Marked as “Guest”.`}
+      footer={
+        <Button size="lg" className="w-full" disabled={!name.trim()} onClick={() => submit()}>
+          Add guest
+        </Button>
+      }
+    >
+      <form onSubmit={submit}>
+        <FieldLabel htmlFor="guest-name">Name</FieldLabel>
+        <Input id="guest-name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" autoCapitalize="words" autoFocus />
+      </form>
     </Modal>
   );
 }
