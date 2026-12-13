@@ -7,8 +7,10 @@ import type { MatchRules, PointsRules } from "@/domain/types";
 import type { AdminUser } from "@/server/auth-core";
 import { forgetMatch } from "@/server/public/cache";
 import { UserError, assert } from "./errors";
+import { removeMatches } from "./match-removal";
 import { toTournament } from "./mappers";
 import { cleanName } from "./players";
+import { syncTournamentSlots } from "./progression";
 
 /** Fills missing fields with the defaults (6 overs, 8 a side, ceil(overs/5) per bowler, …). */
 export function normalizeRules(rules: Partial<MatchRules> | null | undefined): MatchRules {
@@ -164,31 +166,43 @@ async function propagateRules(tournamentId: string, oldRules: MatchRules, newRul
   return changed;
 }
 
-/** Only while no match has started; deletes its scheduled matches too. */
+/** Any time (the admin confirms first): the tournament and all its matches go. Teams and players stay. */
 export async function deleteTournament(id: string): Promise<void> {
   await mustGet(id);
   const { tournaments, matches } = await cols();
-  const started = await matches.findOne({ tournamentId: id, status: { $ne: "scheduled" } }, { projection: { _id: 1 } });
-  assert(!started, "A match of this tournament has started, so it can't be deleted.");
-  await matches.deleteMany({ tournamentId: id, status: "scheduled" });
+  const ids = (await matches.find({ tournamentId: id }, { projection: { _id: 1 } }).toArray()).map((m) => m._id);
+  await matches.deleteMany({ tournamentId: id });
+  for (const m of ids) forgetMatch(m);
   await tournaments.deleteOne({ _id: id });
 }
 
+/**
+ * Add or remove teams any time. A removed team's matches in this tournament are deleted too
+ * (the admin confirms first). Refused only while that team is playing a match right now.
+ */
 export async function setTournamentTeams(id: string, teamIds: string[]): Promise<Tournament> {
   const cur = await mustGet(id);
   const ids = await checkTeams(teamIds);
   const removed = cur.teamIds.filter((t) => !ids.includes(t));
-  const { tournaments, matches } = await cols();
+  const { tournaments, matches, teams } = await cols();
   if (removed.length) {
-    const used = await matches.findOne(
-      { tournamentId: id, $or: [{ "sideA.teamId": { $in: removed } }, { "sideB.teamId": { $in: removed } }] },
-      { projection: { matchNo: 1 } },
+    const theirs = { tournamentId: id, $or: [{ "sideA.teamId": { $in: removed } }, { "sideB.teamId": { $in: removed } }] };
+    const playing = await matches.findOne(
+      { ...theirs, status: { $in: ["live", "innings-break"] } },
+      { projection: { matchNo: 1, sideA: 1, sideB: 1 } },
     );
-    assert(!used, `A team you removed plays in Match ${used?.matchNo}. Delete or change that match first.`);
+    if (playing) {
+      const teamId = removed.includes(playing.sideA.teamId ?? "") ? playing.sideA.teamId : playing.sideB.teamId;
+      const team = await teams.findOne({ _id: teamId ?? "" }, { projection: { name: 1 } });
+      assert(false, `${team?.name ?? "That team"} is playing Match ${playing.matchNo} right now. Finish or delete that match first.`);
+    }
+    const ids2 = (await matches.find(theirs, { projection: { _id: 1 } }).toArray()).map((m) => m._id);
+    await removeMatches(id, ids2);
   }
   const groups = cur.groups.map((g) => ({ ...g, teamIds: g.teamIds.filter((t) => ids.includes(t)) }));
   const set = { teamIds: ids, groups, updatedAt: new Date() };
   await tournaments.updateOne({ _id: id }, { $set: set });
+  if (removed.length) await syncTournamentSlots(id);
   return toTournament({ ...cur, ...set });
 }
 

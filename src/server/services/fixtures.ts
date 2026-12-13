@@ -11,6 +11,7 @@ import { roundRobin } from "@/domain/draw";
 import type { AdminUser } from "@/server/auth-core";
 import { forgetMatch } from "@/server/public/cache";
 import { assert } from "./errors";
+import { removeMatches } from "./match-removal";
 import { syncTournamentSlots } from "./progression";
 import { normalizeRules } from "./tournaments";
 
@@ -171,21 +172,17 @@ export async function updateFixture(matchId: string, patch: Partial<FixtureInput
   return { warnings: (await syncTournamentSlots(m.tournamentId)).warnings };
 }
 
-/** Scheduled matches only; refused while another match takes "Winner/Loser of" it. */
+/**
+ * Any match in any state: scheduled, live, finished or abandoned (the admin confirms first).
+ * Its balls go with it, so tables and stats update. A match that took "Winner/Loser of" it keeps
+ * the team it already has, or becomes "To be decided".
+ */
 export async function deleteFixture(matchId: string, by: AdminUser): Promise<SlotSyncResult> {
   void by;
-  const m = await mustScheduled(matchId);
   const { matches } = await cols();
-  if (m.tournamentId && m.matchNo !== null) {
-    const dep = await matches.findOne(
-      { tournamentId: m.tournamentId, $or: [{ "sideA.source.fromMatchNo": m.matchNo }, { "sideB.source.fromMatchNo": m.matchNo }] },
-      { projection: { matchNo: 1 } },
-    );
-    assert(!dep, `Match ${dep?.matchNo} takes a team from this match. Change that match first.`);
-  }
-  const r = await matches.deleteOne({ _id: matchId, status: "scheduled" });
-  assert(r.deletedCount === 1, "This match has started, so it can't be deleted.");
-  forgetMatch(matchId);
+  const m = await matches.findOne({ _id: matchId }, { projection: { tournamentId: 1, matchNo: 1 } });
+  assert(m, "That match was not found.");
+  await removeMatches(m.tournamentId, [matchId]);
   if (!m.tournamentId) return { warnings: [] };
   return { warnings: (await syncTournamentSlots(m.tournamentId)).warnings };
 }

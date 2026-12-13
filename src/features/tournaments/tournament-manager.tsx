@@ -20,7 +20,7 @@ import { TeamLogo } from "@/features/admin/ui/team-logo";
 import { TeamPicker, type PickTeam } from "@/features/admin/ui/team-picker";
 import { useAdminAction } from "@/features/admin/ui/use-action";
 import { cn } from "@/lib/utils";
-import { createGroupMatchesAction } from "@/server/actions/fixtures";
+import { createGroupMatchesAction, deleteFixtureAction } from "@/server/actions/fixtures";
 import { deleteTournamentAction, setGroupsAction, setTournamentTeamsAction, updateTournamentAction } from "@/server/actions/tournaments";
 import { FixtureSheet } from "./fixture-sheet";
 
@@ -34,10 +34,12 @@ function MatchRow({
   f,
   teamsById,
   onEdit,
+  onDelete,
 }: {
   f: FixtureView;
   teamsById: Map<string, PickTeam>;
   onEdit: (f: FixtureView) => void;
+  onDelete: (f: FixtureView) => void;
 }) {
   const live = f.status === "live" || f.status === "innings-break";
   const done = f.status === "completed" || f.status === "abandoned";
@@ -102,14 +104,22 @@ function MatchRow({
     );
   }
   return (
-    <li>
+    <li className="flex items-stretch gap-1 rounded-2xl border border-border bg-surface shadow-card">
       <Link
         href={live ? `/admin/matches/${f.id}/score` : `/matches/${f.id}`}
-        className="flex min-h-16 items-center gap-3 rounded-2xl border border-border bg-surface py-2 pr-2 pl-2.5 shadow-card hover:bg-surface-muted"
+        className="flex min-h-16 min-w-0 flex-1 items-center gap-3 rounded-2xl py-2 pr-1 pl-2.5 hover:bg-surface-muted"
       >
         {body}
-        {live ? <span className={buttonClasses("primary", "md", "h-12 px-3")}>Score</span> : <ChevronRight className="size-5 text-muted-foreground" />}
+        {live ? <span className={buttonClasses("primary", "md", "h-12 px-3")}>Score</span> : <ChevronRight className="size-5 shrink-0 text-muted-foreground" />}
       </Link>
+      <button
+        type="button"
+        onClick={() => onDelete(f)}
+        aria-label={`Delete Match ${f.matchNo}`}
+        className="my-auto mr-1.5 grid size-12 shrink-0 place-items-center rounded-xl text-muted-foreground hover:bg-accent-soft hover:text-accent"
+      >
+        <Trash2 className="size-5" />
+      </button>
     </li>
   );
 }
@@ -132,6 +142,7 @@ export function TournamentManager({
   const [editing, setEditing] = useState(false);
   const [editingTeams, setEditingTeams] = useState(false);
   const [showBracket, setShowBracket] = useState(false);
+  const [deleting, setDeleting] = useState<FixtureView | null>(null);
 
   const teamsById = new Map(allTeams.map((t) => [t.id, t]));
   const tTeams = tournament.teamIds.map((id) => teamsById.get(id)).filter((t): t is PickTeam => !!t);
@@ -259,7 +270,7 @@ export function TournamentManager({
               <h3 className="mb-2 text-base font-bold">{s.stage}</h3>
               <ul className="flex flex-col gap-2">
                 {s.items.map((f) => (
-                  <MatchRow key={f.id} f={f} teamsById={teamsById} onEdit={(fx) => setSheet({ fixture: fx })} />
+                  <MatchRow key={f.id} f={f} teamsById={teamsById} onEdit={(fx) => setSheet({ fixture: fx })} onDelete={setDeleting} />
                 ))}
               </ul>
             </section>
@@ -350,17 +361,41 @@ export function TournamentManager({
         />
       )}
 
+      <Confirm
+        open={!!deleting}
+        onOpenChange={(o) => !o && setDeleting(null)}
+        title={`Delete Match ${deleting?.matchNo ?? ""}?`}
+        description={
+          deleting?.status === "live" || deleting?.status === "innings-break"
+            ? "This match is being scored right now. Its score is removed for everyone, and the points table and player stats update. This can't be undone."
+            : "Its score and result are removed, and the points table and player stats update. This can't be undone."
+        }
+        confirmLabel="Delete match"
+        icon={<Trash2 className="size-6" />}
+        onConfirm={() => {
+          const d = deleting;
+          if (!d) return;
+          run(() => deleteFixtureAction(d.id), {
+            success: `Match ${d.matchNo ?? ""} deleted`,
+            onOk: (r) => {
+              setWarnings(r.warnings);
+              setDeleting(null);
+            },
+          });
+        }}
+      />
+
       {editing && (
         <TournamentSettingsSheet
           tournament={tournament}
-          canDelete={fixtures.every((f) => f.status === "scheduled")}
+          playedCount={fixtures.filter((f) => f.status !== "scheduled").length}
           onClose={() => setEditing(false)}
           onDeleted={() => router.push("/admin/tournaments")}
         />
       )}
 
       {editingTeams && (
-        <TeamsGroupsSheet tournament={tournament} allTeams={allTeams} onClose={() => setEditingTeams(false)} />
+        <TeamsGroupsSheet tournament={tournament} allTeams={allTeams} fixtures={fixtures} onClose={() => setEditingTeams(false)} />
       )}
     </>
   );
@@ -368,12 +403,12 @@ export function TournamentManager({
 
 function TournamentSettingsSheet({
   tournament,
-  canDelete,
+  playedCount,
   onClose,
   onDeleted,
 }: {
   tournament: Tournament;
-  canDelete: boolean;
+  playedCount: number;
   onClose: () => void;
   onDeleted: () => void;
 }) {
@@ -418,12 +453,10 @@ function TournamentSettingsSheet({
           </div>
           <RulesEditor rules={rules} onChange={setRules} />
           <ToggleRow label="Tournament finished" hint="Shows it as finished to everyone." checked={finished} onChange={setFinished} />
-          {canDelete && (
-            <Button variant="danger-soft" className="self-start" onClick={() => setConfirmDelete(true)} disabled={pending}>
-              <Trash2 className="size-4" />
-              Delete tournament
-            </Button>
-          )}
+          <Button variant="danger-soft" className="self-start" onClick={() => setConfirmDelete(true)} disabled={pending}>
+            <Trash2 className="size-4" />
+            Delete tournament
+          </Button>
           <button type="submit" hidden />
         </form>
       </Modal>
@@ -431,7 +464,9 @@ function TournamentSettingsSheet({
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
         title={`Delete ${tournament.name}?`}
-        description="The tournament and all its matches are deleted. Teams and players stay."
+        description={`The tournament and all its matches are deleted${
+          playedCount ? `, including ${plural(playedCount, "match", "matches")} already played and their scores` : ""
+        }. Teams and players stay. This can't be undone.`}
         confirmLabel="Delete tournament"
         icon={<Trash2 className="size-6" />}
         onConfirm={() => run(() => deleteTournamentAction(tournament.id), { success: "Tournament deleted", onOk: onDeleted })}
@@ -440,15 +475,36 @@ function TournamentSettingsSheet({
   );
 }
 
-function TeamsGroupsSheet({ tournament, allTeams, onClose }: { tournament: Tournament; allTeams: PickTeam[]; onClose: () => void }) {
+function TeamsGroupsSheet({
+  tournament,
+  allTeams,
+  fixtures,
+  onClose,
+}: {
+  tournament: Tournament;
+  allTeams: PickTeam[];
+  fixtures: FixtureView[];
+  onClose: () => void;
+}) {
   const [teamIds, setTeamIds] = useState<string[]>(tournament.teamIds);
   const [groups, setGroups] = useState<GroupInput[]>(tournament.groups);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const { run, pending } = useAdminAction();
   const picked = allTeams.filter((t) => teamIds.includes(t.id));
+
+  // Teams taken out, and their matches that will be deleted with them.
+  const removed = tournament.teamIds.filter((id) => !teamIds.includes(id));
+  const lostMatches = fixtures.filter((f) => removed.some((id) => f.sideA.teamId === id || f.sideB.teamId === id));
+  const removedNames = removed.map((id) => allTeams.find((t) => t.id === id)?.name ?? "a team").join(", ");
 
   function toggle(id: string) {
     setTeamIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
     setGroups((gs) => gs.map((g) => ({ ...g, teamIds: g.teamIds.filter((x) => x !== id) })));
+  }
+
+  function trySave() {
+    if (lostMatches.length) setConfirmRemove(true);
+    else save();
   }
 
   function save() {
@@ -465,24 +521,39 @@ function TeamsGroupsSheet({ tournament, allTeams, onClose }: { tournament: Tourn
     );
   }
 
+  const played = lostMatches.filter((f) => f.status !== "scheduled").length;
   return (
-    <Modal
-      open
-      onOpenChange={(o) => !o && onClose()}
-      title="Teams and groups"
-      footer={
-        <Button size="lg" className="w-full" onClick={save} disabled={pending}>
-          Save
-        </Button>
-      }
-    >
-      <div className="flex flex-col gap-5 pt-1">
-        <div>
-          <p className="mb-2 text-sm font-semibold">Teams in this tournament ({teamIds.length})</p>
-          <TeamPicker label="Teams in this tournament" teams={allTeams} selected={teamIds} onToggle={toggle} />
+    <>
+      <Modal
+        open
+        onOpenChange={(o) => !o && onClose()}
+        title="Teams and groups"
+        description="Add or remove teams any time."
+        footer={
+          <Button size="lg" className="w-full" onClick={trySave} disabled={pending}>
+            Save
+          </Button>
+        }
+      >
+        <div className="flex flex-col gap-5 pt-1">
+          <div>
+            <p className="mb-2 text-sm font-semibold">Teams in this tournament ({teamIds.length})</p>
+            <TeamPicker label="Teams in this tournament" teams={allTeams} selected={teamIds} onToggle={toggle} />
+          </div>
+          <GroupsEditor teams={picked} groups={groups} onChange={setGroups} />
         </div>
-        <GroupsEditor teams={picked} groups={groups} onChange={setGroups} />
-      </div>
-    </Modal>
+      </Modal>
+      <Confirm
+        open={confirmRemove}
+        onOpenChange={setConfirmRemove}
+        title={`Remove ${removedNames}?`}
+        description={`${plural(lostMatches.length, "match", "matches")} of ${removedNames} ${lostMatches.length === 1 ? "is" : "are"} deleted too (${lostMatches
+          .map((f) => `Match ${f.matchNo}`)
+          .join(", ")})${played ? `, including ${played} already played` : ""}. This can't be undone.`}
+        confirmLabel="Remove and delete matches"
+        icon={<Trash2 className="size-6" />}
+        onConfirm={save}
+      />
+    </>
   );
 }

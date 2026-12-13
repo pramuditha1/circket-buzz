@@ -55,16 +55,19 @@ describe("fixtures", () => {
     const finDoc = (await getMatch(fin.id))!;
     expect(finDoc.sideA).toMatchObject({ teamId: null, name: "Winner of Match 1" });
     expect(finDoc.round).toBe(4);
-    // can't delete a match another one depends on; can't move it after its dependents
-    await expect(deleteFixture(sf1.id, ADMIN)).rejects.toThrow(/Match 3 takes a team/);
+    // can't move a match after the ones that take a team from it
     await expect(updateFixture(sf1.id, { round: 4 }, ADMIN)).rejects.toThrow(/earlier column/);
     await updateFixture(sf2.id, { sideB: { kind: "team", teamId: teams[3].id }, venue: "Ground 2" }, ADMIN);
     expect((await getMatch(sf2.id))!.sideB).toMatchObject({ teamId: teams[3].id, name: "Sharks" });
     await expect(
       addFixture(id, { stage: "Group A", sideA: { kind: "team", teamId: teams[0].id }, sideB: { kind: "team", teamId: teams[0].id } }, ADMIN),
     ).rejects.toThrow(/itself/);
-    await deleteFixture(fin.id, ADMIN);
+    // deleting a match the final takes a team from turns that side into "To be decided"
     await deleteFixture(sf1.id, ADMIN);
+    expect((await getMatch(fin.id))!.sideA).toMatchObject({ source: { kind: "tbd" }, teamId: null });
+    expect((await getMatch(fin.id))!.sideB).toMatchObject({ source: { kind: "from", fromMatchNo: 2 } });
+    await deleteFixture(fin.id, ADMIN);
+    expect(await getMatch(fin.id)).toBeNull();
   });
 
   it("groups must use tournament teams, one group per team", async () => {
@@ -86,7 +89,7 @@ describe("fixtures", () => {
     expect(await getMatch(id)).toBeNull();
   });
 
-  it("a tournament with a started match can't be deleted", async () => {
+  it("a tournament with only scheduled matches is deleted with its matches", async () => {
     const { id } = await fourTeamCup();
     await createGroupMatches(id, "A");
     const [first] = await listFixtures({ tournamentId: id });
